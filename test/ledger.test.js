@@ -1,83 +1,50 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeRecord } from '../js/csv.js';
-import { summary, people, monthly, categories, byDateDesc, balanceSeries } from '../js/ledger.js';
+import { readFileSync } from 'node:fs';
+import { normalizeRecord, readLedger } from '../js/csv.js';
+import { totals, matches, people } from '../js/ledger.js';
 
-const rec = (date, type, amount, person = '', category = '') => normalizeRecord({ date, type, amount: String(amount), person, category });
+const rec = (date, description, inAmt, outAmt, person = '', note = '') =>
+  normalizeRecord({ date, description, person, in: String(inAmt ?? ''), out: String(outAmt ?? ''), note });
 
-const book = [
-  rec('2026-01-01', 'income', 50000, '', 'Salary'),
-  rec('2026-01-03', 'expense', 1200, '', 'Groceries'),
-  rec('2026-01-05', 'lent', 10000, 'Asha'),
-  rec('2026-01-10', 'borrowed', 3000, 'Vikram'),
-  rec('2026-02-02', 'repayment_received', 4000, 'asha '),
-  rec('2026-02-04', 'repayment_paid', 1000, 'Vikram'),
-  rec('2026-02-06', 'expense', 800, '', 'Fuel'),
-  rec('2026-02-07', 'lent', 500, 'Meera'),
-  rec('2026-02-08', 'repayment_received', 500, 'Meera'),
-  rec('bad', 'expense', 99999),
+const rows = [
+  rec('2026-01-01', 'Salary', 50000, null),
+  rec('2026-01-03', 'Groceries', null, 1200, '', 'weekly shop'),
+  rec('2026-01-05', 'Lent to Asha', null, 10000, 'Asha'),
+  rec('2026-02-02', 'Asha paid back', 4000, null, 'asha'),
+  rec('2026-02-06', 'Fuel', null, 800.55),
+  rec('2026-02-07', 'Odd', 'lots', null),
 ];
 
-test('per-person balances follow the type rules and merge names case-insensitively', () => {
-  const ppl = people(book);
-  const byName = Object.fromEntries(ppl.map((p) => [p.name, p]));
-  assert.equal(byName.Asha.balance, 6000);
-  assert.equal(byName.Asha.lent, 10000);
-  assert.equal(byName.Asha.received, 4000);
-  assert.equal(byName.Vikram.balance, -2000);
-  assert.equal(byName.Meera.balance, 0);
-  assert.equal(byName.Asha.lastPayment.date, '2026-02-02');
-  assert.equal(byName.Vikram.lastPayment.type, 'repayment_paid');
-  assert.equal(ppl[0].name, 'Asha');
+test('totals: in, out and balance; unreadable amounts count as 0', () => {
+  assert.deepEqual(totals(rows), { totalIn: 54000, totalOut: 12000.55, balance: 41999.45 });
 });
 
-test('summary totals: owed, owe, net, cash flow, this month, last payment, invalid rows excluded', () => {
-  const s = summary(book, '2026-02-15');
-  assert.equal(s.owedToMe, 6000);
-  assert.equal(s.iOwe, 2000);
-  assert.equal(s.netBalance, 4000);
-  assert.equal(s.inflow, 50000 + 3000 + 4000 + 500);
-  assert.equal(s.outflow, 1200 + 10000 + 1000 + 800 + 500);
-  assert.equal(s.cashFlow, 57500 - 13500);
-  assert.equal(s.spent, 2000);
-  assert.equal(s.monthIn, 4500);
-  assert.equal(s.monthOut, 2300);
-  assert.equal(s.lastPayment.person, 'Meera');
-  assert.equal(s.invalid, 1);
-  assert.equal(s.count, 9);
+test('totals do not drift with decimals', () => {
+  assert.deepEqual(totals([rec('2026-01-01', 'a', 0.1, null), rec('2026-01-01', 'b', 0.2, null)]), { totalIn: 0.3, totalOut: 0, balance: 0.3 });
 });
 
-test('decimal amounts do not accumulate float error', () => {
-  const s = summary([rec('2026-01-01', 'lent', 0.1, 'A'), rec('2026-01-02', 'lent', 0.2, 'A')], '2026-01-31');
-  assert.equal(s.owedToMe, 0.3);
+test('totals of nothing are zero', () => {
+  assert.deepEqual(totals([]), { totalIn: 0, totalOut: 0, balance: 0 });
 });
 
-test('monthly buckets cover the window, oldest first, zero-filled', () => {
-  const m = monthly(book, 3, '2026-03-10');
-  assert.deepEqual(m.map((x) => x.month), ['2026-01', '2026-02', '2026-03']);
-  assert.equal(m[0].inflow, 53000);
-  assert.equal(m[0].outflow, 11200);
-  assert.equal(m[2].inflow, 0);
+test('filters: date range inclusive, search over description and note, person case-insensitive', () => {
+  const pick = (f) => rows.filter((r) => matches(r, f)).map((r) => r.description);
+  assert.deepEqual(pick({ from: '2026-01-03', to: '2026-02-02' }), ['Groceries', 'Lent to Asha', 'Asha paid back']);
+  assert.deepEqual(pick({ search: 'WEEKLY' }), ['Groceries']);
+  assert.deepEqual(pick({ person: 'ASHA' }), ['Lent to Asha', 'Asha paid back']);
+  assert.equal(pick({}).length, rows.length);
 });
 
-test('monthly window wraps across the year boundary', () => {
-  assert.deepEqual(monthly([], 3, '2026-01-15').map((x) => x.month), ['2025-11', '2025-12', '2026-01']);
+test('totals over filtered rows', () => {
+  assert.deepEqual(totals(rows.filter((r) => matches(r, { person: 'Asha' }))), { totalIn: 4000, totalOut: 10000, balance: -6000 });
 });
 
-test('categories sums expenses only', () => {
-  assert.deepEqual(categories(book), [{ category: 'Groceries', total: 1200 }, { category: 'Fuel', total: 800 }]);
+test('people lists distinct names, first spelling wins', () => {
+  assert.deepEqual(people(rows), ['Asha']);
 });
 
-test('byDateDesc sorts newest first and keeps later-entered rows first on ties', () => {
-  const a = rec('2026-01-01', 'income', 1), b = rec('2026-01-01', 'income', 2), c = rec('2026-02-01', 'income', 3);
-  assert.deepEqual(byDateDesc([a, b, c]), [c, b, a]);
-});
-
-test('balanceSeries gives one running point per day, ending at the summary figures', () => {
-  const series = balanceSeries(book);
-  const s = summary(book, '2026-02-15');
-  assert.equal(series.length, new Set(book.filter((r) => !r.issues.length).map((r) => r.date)).size);
-  assert.deepEqual(series[0], { date: '2026-01-01', net: 0, cash: 50000 });
-  assert.equal(series.at(-1).net, s.netBalance);
-  assert.equal(series.at(-1).cash, s.cashFlow);
+test('sample.csv totals', () => {
+  const { records } = readLedger(readFileSync(new URL('../sample.csv', import.meta.url), 'utf8'));
+  assert.deepEqual(totals(records), { totalIn: 294675, totalOut: 131820, balance: 162855 });
 });

@@ -1,7 +1,7 @@
 {
   "name": "Hisaab: lending and cash ledger",
   "short_name": "Hisaab",
-  "description": "Track money you lend, borrow, earn and spend in a CSV file you keep. Works offline; your data stays on your computer.",
+  "description": "Track money in and out in a CSV file you keep. Works offline; your data stays on your computer.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

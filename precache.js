@@ -14,7 +14,6 @@ self.PRECACHE = [
   "js/storage.js",
   "js/version.js",
   "manifest.webmanifest",
-  "vendor/apexcharts/apexcharts.min.js",
   "vendor/tabler-icons/fonts/tabler-icons.animals.woff2",
   "vendor/tabler-icons/fonts/tabler-icons.arrows-1.woff2",
   "vendor/tabler-icons/fonts/tabler-icons.arrows-2.woff2",

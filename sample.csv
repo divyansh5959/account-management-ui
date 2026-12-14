@@ -1,42 +1,22 @@
-id,date,type,person,category,amount,note
-s001,2026-07-01,income,,Salary,85000,July salary
-s002,2026-07-02,expense,,Rent,22000,Flat rent
-s003,2026-07-04,expense,,Groceries,3450,Weekly shop
-s004,2026-07-06,lent,Rohan Mehta,Loan,15000,For his bike repair
-s005,2026-07-09,expense,,Utilities,1890,Electricity and water
-s006,2026-07-12,borrowed,Priya Nair,Loan,5000,Short by cash on trip
-s007,2026-07-18,expense,,Dining,1240,"Dinner with team, split later"
-s008,2026-07-25,lent,Kabir Singh,Loan,8000,Laptop advance
-s009,2026-08-01,income,,Salary,85000,August salary
-s010,2026-08-02,expense,,Rent,22000,Flat rent
-s011,2026-08-05,repayment_received,Rohan Mehta,Loan,5000,First instalment
-s012,2026-08-08,expense,,Groceries,4120,Monthly stock-up
-s013,2026-08-10,repayment_paid,Priya Nair,Loan,2500,Half of trip loan
-s014,2026-08-15,expense,,Travel,6700,Train tickets home
-s015,2026-08-21,income,,Freelance,12000,"Logo design, Sharma & Co"
-s016,2026-08-28,expense,,Utilities,2040,Electricity and internet
-s017,2026-09-01,income,,Salary,85000,September salary
-s018,2026-09-02,expense,,Rent,22000,Flat rent
-s019,2026-09-03,lent,Ananya Iyer,Loan,3000,Concert tickets
-s020,2026-09-07,repayment_received,Kabir Singh,Loan,4000,Part payment
-s021,2026-09-11,expense,,Groceries,3880,Weekly shop
-s022,2026-09-16,expense,,Health,2600,Dentist
-s023,2026-09-24,repayment_received,Ananya Iyer,Loan,3000,Settled in full
-s024,2026-10-01,income,,Salary,85000,October salary
-s025,2026-10-02,expense,,Rent,22000,Flat rent
-s026,2026-10-05,borrowed,Arjun Das,Loan,20000,Festival shopping gap
-s027,2026-10-09,expense,,Shopping,18500,Diwali gifts
-s028,2026-10-14,repayment_received,Rohan Mehta,Loan,5000,Second instalment
-s029,2026-10-20,expense,,Groceries,5210,Festival sweets and groceries
-s030,2026-10-27,repayment_paid,Priya Nair,Loan,2500,Trip loan cleared
-s031,2026-11-01,income,,Salary,85000,November salary
-s032,2026-11-02,expense,,Rent,22000,Flat rent
-s033,2026-11-06,repayment_paid,Arjun Das,Loan,10000,Half returned
-s034,2026-11-12,expense,,Utilities,1970,Electricity and water
-s035,2026-11-18,lent,Kabir Singh,Loan,2000,Cab fare
-s036,2026-11-25,expense,,Dining,2350,Birthday dinner
-s037,2026-12-01,income,,Salary,85000,December salary
-s038,2026-12-02,expense,,Rent,22000,Flat rent
-s039,2026-12-05,expense,,Groceries,3990,Weekly shop
-s040,2026-12-09,repayment_received,Kabir Singh,Loan,1500,Partial
-s041,2026-12-11,expense,,Travel,4300,"Weekend trip: fuel, tolls"
+date,description,person,in,out,note
+2026-10-01,Salary,,85000,,October salary
+2026-10-02,Rent,,,22000,Flat rent
+2026-10-05,Loan from Arjun,Arjun Das,20000,,Festival shopping gap
+2026-10-06,Lent to Rohan,Rohan Mehta,,15000,For his bike repair
+2026-10-09,Diwali gifts,,,18500,
+2026-10-14,Rohan paid back,Rohan Mehta,5000,,First instalment
+2026-10-20,Groceries,,,5210,"Sweets, dry fruits and groceries"
+2026-10-27,Paid back Priya,Priya Nair,,2500,Trip loan cleared
+2026-11-01,Salary,,85000,,November salary
+2026-11-02,Rent,,,22000,Flat rent
+2026-11-06,Paid back Arjun,Arjun Das,,10000,Half returned
+2026-11-12,Electricity and water,,,1970,
+2026-11-18,Lent to Kabir,Kabir Singh,,2000,Cab fare
+2026-11-21,Freelance logo,,12000,,"Logo design, Sharma & Co"
+2026-11-25,Birthday dinner,,,2350,Split with Meera later
+2026-11-28,Meera's share of dinner,Meera Iyer,1175,,"She said ""thanks!"""
+2026-12-01,Salary,,85000,,December salary
+2026-12-02,Rent,,,22000,Flat rent
+2026-12-05,Groceries,,,3990,Weekly shop
+2026-12-09,Kabir paid back,Kabir Singh,1500,,Partial
+2026-12-11,Weekend trip,,,4300,"Fuel, tolls"

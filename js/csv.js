@@ -1,43 +1,25 @@
 // CSV parsing, header mapping, row normalisation and serialisation.
 // Pure functions, no DOM: shared by the app and the Node tests.
+//
+// Schema: date,description,person,in,out,note
+//   in / out are plain positive amounts; usually one of them is empty.
 
-export const COLUMNS = ['id', 'date', 'type', 'person', 'category', 'amount', 'note'];
+export const COLUMNS = ['date', 'description', 'person', 'in', 'out', 'note'];
 
-export const TYPES = ['expense', 'income', 'lent', 'borrowed', 'repayment_received', 'repayment_paid'];
-
-export const TYPE_LABELS = {
-  expense: 'Expense',
-  income: 'Income',
-  lent: 'Lent',
-  borrowed: 'Borrowed',
-  repayment_received: 'Repayment received',
-  repayment_paid: 'Repayment paid',
-};
-
-// Header names we recognise, lower-cased with spaces/underscores/dashes removed.
+// Header names we recognise, matched case-insensitively with spaces, underscores, dashes and dots removed.
 const HEADER_ALIASES = {
-  id: ['id', 'txnid', 'transactionid', 'ref', 'reference'],
-  date: ['date', 'txndate', 'transactiondate', 'day', 'when', 'paymentdate'],
-  type: ['type', 'kind', 'txntype', 'transactiontype', 'entrytype'],
-  person: ['person', 'name', 'party', 'counterparty', 'with', 'contact', 'whom', 'payee', 'payer'],
-  category: ['category', 'cat', 'head', 'group', 'tag'],
-  amount: ['amount', 'amt', 'value', 'sum', 'rs', 'inr', 'money'],
-  note: ['note', 'notes', 'description', 'desc', 'memo', 'remarks', 'remark', 'details', 'comment'],
-  direction: ['direction', 'dir', 'flow', 'inout', 'drcr'],
-};
-
-const TYPE_ALIASES = {
-  expense: ['expense', 'expenses', 'spent', 'spend', 'debit', 'dr', 'out', 'outflow', 'payment', 'purchase', 'bill'],
-  income: ['income', 'credit', 'cr', 'in', 'inflow', 'salary', 'received', 'receipt', 'deposit'],
-  lent: ['lent', 'lend', 'loangiven', 'gave', 'given', 'lentto', 'advance'],
-  borrowed: ['borrowed', 'borrow', 'loantaken', 'took', 'taken', 'borrowedfrom'],
-  repayment_received: ['repaymentreceived', 'repaidtome', 'gotback', 'received back', 'receivedback', 'collected'],
-  repayment_paid: ['repaymentpaid', 'repaid', 'paidback', 'ipaid', 'returned', 'loanreturned', 'settled'],
+  date: ['date', 'txndate', 'transactiondate', 'day', 'when', 'paymentdate', 'valuedate'],
+  description: ['description', 'desc', 'details', 'particulars', 'narration', 'item', 'title', 'what', 'purpose'],
+  person: ['person', 'name', 'party', 'counterparty', 'with', 'contact', 'whom', 'payee', 'payer', 'from', 'to'],
+  in: ['in', 'moneyin', 'inflow', 'credit', 'cr', 'received', 'income', 'deposit', 'receipt', 'amountin'],
+  out: ['out', 'moneyout', 'outflow', 'debit', 'dr', 'paid', 'spent', 'expense', 'withdrawal', 'payment', 'amountout'],
+  note: ['note', 'notes', 'memo', 'remarks', 'remark', 'comment', 'comments'],
+  amount: ['amount', 'amt', 'value', 'sum'], // a single signed column: + is in, − is out
 };
 
 const squash = (s) => String(s ?? '').toLowerCase().replace(/[\s_\-./]+/g, '');
 
-/** RFC 4180-style parser: quoted fields, "" escapes, commas and newlines inside quotes, CRLF/LF/CR. */
+/** RFC 4180-style parser: quoted fields, "" escapes, commas and newlines inside quotes, CRLF/LF/CR, BOM. */
 export function parseCSV(text) {
   const src = String(text ?? '').replace(/^\uFEFF/, '');
   const rows = [];
@@ -65,8 +47,7 @@ export function parseCSV(text) {
     field += c; i++;
   }
   if (field !== '' || row.length) { row.push(field); rows.push(row); }
-  // Drop fully blank lines.
-  return rows.filter((r) => r.some((f) => f.trim() !== ''));
+  return rows.filter((r) => r.some((f) => f.trim() !== '')); // drop blank lines
 }
 
 /** Map header cells to canonical column names. Unknown headers are kept as extra columns. */
@@ -76,43 +57,25 @@ export function mapHeaders(headerRow) {
   const extras = [];
   headerRow.forEach((h, idx) => {
     const key = squash(h);
-    let canon = null;
-    for (const [col, aliases] of Object.entries(HEADER_ALIASES)) {
-      if (!used.has(col) && aliases.includes(key)) { canon = col; break; }
-    }
+    const canon = Object.keys(HEADER_ALIASES).find((col) => !used.has(col) && HEADER_ALIASES[col].includes(key));
     if (canon) { used.add(canon); map[idx] = canon; }
     else { const name = String(h).trim() || `column_${idx + 1}`; map[idx] = { extra: name }; extras.push(name); }
   });
-  const renamed = headerRow.some((h, idx) => typeof map[idx] === 'string' && String(h).trim() !== map[idx]);
-  return { map, extras, renamed, found: used };
+  return { map, extras, found: used };
 }
 
-export function normalizeType(value, direction) {
-  const key = squash(value);
-  if (key) {
-    for (const [type, aliases] of Object.entries(TYPE_ALIASES)) {
-      if (type.replace(/_/g, '') === key || aliases.map(squash).includes(key)) return type;
-    }
-  }
-  const dir = squash(direction);
-  if (!key || key === 'cash' || key === 'txn') {
-    if (['in', 'inflow', 'credit', 'cr', '+'].includes(dir)) return 'income';
-    if (['out', 'outflow', 'debit', 'dr', '-'].includes(dir)) return 'expense';
-  }
-  return null;
-}
-
-/** Amount: strips currency symbols, spaces and thousands separators; "(500)" or "-500" -> 500. */
+/** Amount text to a positive number: strips currency, spaces and thousands separators. Empty -> null. */
 export function parseAmount(value) {
   let s = String(value ?? '').trim();
   if (!s) return null;
   s = s.replace(/^\((.*)\)$/, '$1');
   s = s.replace(/^[^\d\-]+/, '').replace(/[^\d]+$/, ''); // leading "Rs. ", "₹", trailing "/-"
   s = s.replace(/[^\d.,\-]/g, '').replace(/,/g, '').replace(/^-/, '');
-  if (!/^\d*\.?\d+$/.test(s)) return null;
-  const n = Number(s);
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+  if (!/^\d*\.?\d+$/.test(s)) return NaN;
+  return Math.round(Number(s) * 100) / 100;
 }
+
+const isNegative = (value) => /^\s*(-|\()/.test(String(value ?? '').replace(/^[^\d\-(]+/, ''));
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
@@ -147,47 +110,52 @@ export function parseDate(value) {
 }
 
 let idCounter = 0;
+/** In-memory row id for the grid. Not written to the file. */
 export function newId() {
   idCounter = (idCounter + 1) % 1296;
-  return 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + idCounter.toString(36);
+  return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + idCounter.toString(36);
 }
 
 /**
  * Turn a raw row (object keyed by canonical column) into a record.
- * Rows that cannot be understood keep their original text so a save never loses data;
- * they carry `issues` and are left out of the figures.
+ * Text that cannot be read (a bad date or amount) is kept as typed so a save never loses data;
+ * the row carries `issues` and its unreadable amounts count as 0 in the totals.
  */
 export function normalizeRecord(raw) {
   const issues = [];
   const date = parseDate(raw.date);
-  if (!date) issues.push(raw.date ? `Unreadable date "${raw.date}"` : 'Missing date');
-  const type = normalizeType(raw.type, raw.direction);
-  if (!type) issues.push(raw.type ? `Unknown type "${raw.type}"` : 'Missing type');
-  const amount = parseAmount(raw.amount);
-  if (amount === null) issues.push(raw.amount ? `Unreadable amount "${raw.amount}"` : 'Missing amount');
-  const person = String(raw.person ?? '').trim();
-  if (type && ['lent', 'borrowed', 'repayment_received', 'repayment_paid'].includes(type) && !person) {
-    issues.push('Loans and repayments need a person');
+  if (raw.date && !date) issues.push(`Unreadable date "${raw.date}"`);
+  let inText = raw.in, outText = raw.out;
+  if (inText === undefined && outText === undefined && raw.amount !== undefined) {
+    // single signed "amount" column
+    if (isNegative(raw.amount)) outText = raw.amount; else inText = raw.amount;
   }
+  const amount = (text, label) => {
+    const n = parseAmount(text);
+    if (Number.isNaN(n)) { issues.push(`Unreadable ${label} amount "${text}"`); return String(text); }
+    return n; // number, or null when empty
+  };
   return {
-    id: String(raw.id ?? '').trim() || newId(),
-    date: date ?? String(raw.date ?? ''),
-    type: type ?? String(raw.type ?? ''),
-    person,
-    category: String(raw.category ?? '').trim(),
-    amount: amount ?? String(raw.amount ?? ''),
+    id: raw.id || newId(),
+    date: date ?? String(raw.date ?? '').trim(),
+    description: String(raw.description ?? ''),
+    person: String(raw.person ?? '').trim(),
+    in: amount(inText, 'in'),
+    out: amount(outText, 'out'),
     note: String(raw.note ?? ''),
     extra: raw.extra ?? {},
     issues,
   };
 }
 
-/** Parse CSV text into { records, extras, renamed, missing }. */
+/** Parse CSV text into { records, extras, missing }. `missing` lists required columns not found. */
 export function readLedger(text) {
   const rows = parseCSV(text);
-  if (!rows.length) return { records: [], extras: [], renamed: false, missing: [] };
-  const { map, extras, renamed, found } = mapHeaders(rows[0]);
-  const missing = ['date', 'type', 'amount'].filter((c) => !found.has(c) && !(c === 'type' && found.has('direction')));
+  if (!rows.length) return { records: [], extras: [], missing: [] };
+  const { map, extras, found } = mapHeaders(rows[0]);
+  const missing = [];
+  if (!found.has('date')) missing.push('date');
+  if (!found.has('in') && !found.has('out') && !found.has('amount')) missing.push('in or out');
   const records = rows.slice(1).map((cells) => {
     const raw = { extra: {} };
     map.forEach((col, idx) => {
@@ -196,7 +164,7 @@ export function readLedger(text) {
     });
     return normalizeRecord(raw);
   });
-  return { records, extras, renamed, missing };
+  return { records, extras, missing };
 }
 
 export function escapeField(v) {
@@ -205,26 +173,26 @@ export function escapeField(v) {
 }
 
 export function formatAmount(n) {
-  if (typeof n !== 'number') return String(n ?? '');
+  if (n === null || n === undefined) return '';
+  if (typeof n !== 'number') return String(n);
   return Number.isInteger(n) ? String(n) : n.toFixed(2);
 }
 
+export const BOM = '\uFEFF';
+
 /**
- * Records back to CSV text: canonical columns first, then any extra columns from the source file.
+ * Records back to CSV text: the standard columns, then any extra columns from the source file.
  * Starts with a UTF-8 BOM and uses CRLF line endings so Excel on Windows opens it cleanly (₹ and accents intact).
  */
 export function writeLedger(records, extras = []) {
-  const header = [...COLUMNS, ...extras];
-  const lines = [header.map(escapeField).join(',')];
+  const lines = [[...COLUMNS, ...extras].map(escapeField).join(',')];
   for (const r of records) {
-    const cells = [r.id, r.date, r.type, r.person, r.category, formatAmount(r.amount), r.note,
+    const cells = [r.date, r.description, r.person, formatAmount(r.in), formatAmount(r.out), r.note,
       ...extras.map((e) => r.extra?.[e] ?? '')];
     lines.push(cells.map(escapeField).join(','));
   }
   return BOM + lines.join('\r\n') + '\r\n';
 }
-
-export const BOM = '\uFEFF';
 
 export const TEMPLATE_CSV = BOM + COLUMNS.join(',') + '\r\n';
 
