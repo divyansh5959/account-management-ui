@@ -4,152 +4,282 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <!-- Everything is served from this site (vendor/ holds pinned library copies). connect-src 'self' means no script can send data anywhere else. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- Everything is served from this site (vendor/ holds pinned library copies). connect-src 'self' means no script can send data anywhere else.
+       style-src needs 'unsafe-inline' because AG Grid's Theming API injects its own theme styles at run time. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Hisaab: money in and out</title>
-  <meta name="description" content="Track money in and out in a CSV file you keep. Works offline; your data stays on your computer.">
+  <meta name="description" content="Track money in and out across your accounts in a CSV file you keep. Works offline; your data stays on your computer.">
   <meta name="theme-color" content="#182433">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
 
-  <!-- Pinned: @tabler/core 1.8.2, @tabler/icons-webfont 3.58.0, tabulator-tables 6.7.1. See vendor/README.md. -->
+  <!-- Pinned: @tabler/core 1.8.2, @tabler/icons-webfont 3.58.0, ag-grid-community 37.0.0. See vendor/README.md.
+       There is no custom CSS: every class below is Tabler's, and the grid uses AG Grid's default Quartz theme. -->
   <link rel="stylesheet" href="vendor/tabler/tabler.min.css">
   <link rel="stylesheet" href="vendor/tabler-icons/tabler-icons.min.css">
-  <link rel="stylesheet" href="vendor/tabulator/tabulator_bootstrap5.min.css">
   <script src="js/version.js"></script>
   <script defer src="vendor/tabler/tabler.min.js"></script>
-  <script defer src="vendor/tabulator/tabulator.min.js"></script>
+  <script defer src="vendor/ag-grid-community/ag-grid-community.min.js"></script>
   <script type="module" src="js/app.js"></script>
-  <style>
-    /* The only custom CSS: the grid sits flush in its card, amounts line up, unreadable rows get a tint. */
-    #grid { border: 0; font-size: .875rem; }
-    #grid .tabulator-cell { padding: 6px 10px; }
-    #grid .tabulator-cell[tabulator-field="_del"] { padding: 2px; text-overflow: clip; }
-    #grid .tabulator-cell.num { font-variant-numeric: tabular-nums; }
-    /* Tabulator's bootstrap5 theme hard-codes white rows; use Tabler's surface colours so dark mode works. */
-    #grid .tabulator-tableholder, #grid .tabulator-table, #grid .tabulator-row { background-color: var(--tblr-bg-surface); border-color: var(--tblr-border-color); }
-    #grid .tabulator-row.tabulator-row-even { background-color: var(--tblr-bg-surface-secondary); }
-    #grid .tabulator-row.tabulator-selectable:hover { background-color: var(--tblr-active-bg); }
-    #grid .tabulator-row.row-invalid { background: var(--tblr-warning-lt); }
-  </style>
 </head>
 <body>
   <div class="page">
-    <header class="navbar navbar-expand d-print-none" data-bs-theme="dark">
-      <div class="container-fluid">
-        <a class="navbar-brand pe-3" href="./"><i class="ti ti-notebook fs-2 me-2"></i>Hisaab</a>
+    <header class="navbar navbar-expand-md d-print-none">
+      <div class="container-xl">
+        <a class="navbar-brand navbar-brand-autodark pe-3" href="./"><i class="ti ti-notebook fs-1 text-primary me-2"></i>Hisaab</a>
         <div class="navbar-nav flex-row align-items-center gap-2 me-auto" id="fileStatus" hidden>
-          <span class="badge bg-blue-lt fs-5" id="fileName"></span>
-          <span class="small text-secondary" id="saveState" role="status" aria-live="polite"></span>
+          <span class="badge bg-blue-lt" id="fileName"></span>
+          <span class="text-secondary small" id="saveState" role="status" aria-live="polite"></span>
         </div>
         <div class="navbar-nav flex-row align-items-center gap-2 ms-auto">
-          <button type="button" class="btn btn-sm" id="openFileBtn"><i class="ti ti-file-text me-1"></i>Open CSV</button>
-          <button type="button" class="btn btn-sm" id="openFolderBtn"><i class="ti ti-folder me-1"></i>Open folder</button>
-          <button type="button" class="btn btn-sm" id="newBtn"><i class="ti ti-file-plus me-1"></i>New CSV</button>
-          <button type="button" class="btn btn-sm btn-warning" id="downloadBtn" hidden><i class="ti ti-download me-1"></i>Download updated CSV</button>
-          <button type="button" class="btn btn-sm btn-icon" id="themeBtn" aria-label="Switch between dark and light theme" title="Dark or light theme"><i class="ti ti-moon"></i></button>
+          <button type="button" class="btn" id="openFileBtn"><i class="ti ti-file-text icon"></i>Open CSV</button>
+          <button type="button" class="btn" id="openFolderBtn"><i class="ti ti-folder icon"></i>Open folder</button>
+          <button type="button" class="btn" id="newBtn"><i class="ti ti-file-plus icon"></i>New CSV</button>
+          <button type="button" class="btn btn-warning" id="downloadBtn" hidden><i class="ti ti-download icon"></i>Download updated CSV</button>
+          <button type="button" class="btn btn-icon" id="themeBtn" aria-label="Switch between dark and light theme" title="Dark or light theme"><i class="ti ti-moon icon"></i></button>
         </div>
       </div>
     </header>
 
-    <div class="alert alert-warning rounded-0 border-0 mb-0 py-2 small" id="fallbackBanner" hidden role="note">
-      <div class="container-fluid"><i class="ti ti-alert-triangle me-1"></i>This browser can't save to your file. Use Edge or Chrome to edit the CSV in place, or carry on here and press <strong>Download updated CSV</strong> to save.</div>
-    </div>
-
     <div class="page-wrapper">
-      <div class="page-body my-3">
-        <div class="container-fluid">
+      <div class="container-xl pt-3" id="fallbackBanner" hidden>
+        <div class="alert alert-warning mb-0" role="note">
+          <div class="d-flex"><div><i class="ti ti-alert-triangle icon alert-icon"></i></div>
+            <div>This browser can't save to your file. Use Edge or Chrome to edit the CSV in place, or carry on here and press <strong>Download updated CSV</strong> to save.</div></div>
+        </div>
+      </div>
+
+      <div class="page-header d-print-none" id="pageHeader" hidden>
+        <div class="container-xl">
+          <div class="row g-2 align-items-center">
+            <div class="col">
+              <div class="page-pretitle">Money in and out</div>
+              <h2 class="page-title">Accounts</h2>
+            </div>
+            <div class="col-auto ms-auto">
+              <button type="button" class="btn btn-primary" id="addBtn" aria-keyshortcuts="N" title="Add an entry (N)"><i class="ti ti-plus icon"></i>Add entry</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="page-body">
+        <div class="container-xl">
 
           <!-- Shown until a file is open -->
           <div id="start">
-            <div class="card card-md mx-auto" style="max-width: 36rem">
-              <div class="card-body">
-                <div class="empty p-0">
-                  <div class="empty-icon"><i class="ti ti-file-spreadsheet text-blue display-4"></i></div>
-                  <p class="empty-title">Open your money CSV</p>
-                  <p class="empty-subtitle text-secondary">Columns: date, description, person, in, out, note. Every change you make is written straight back to the file. Nothing is uploaded.</p>
-                  <div class="empty-action d-flex flex-column gap-2 align-items-center">
-                    <button type="button" class="btn btn-primary" id="reconnectBtn" hidden></button>
-                    <button type="button" class="btn btn-link btn-sm text-secondary" id="forgetBtn" hidden>Forget this file</button>
-                    <button type="button" class="btn btn-ghost-primary btn-sm" id="sampleBtn"><i class="ti ti-flask me-1"></i>Try sample data</button>
+            <div class="container-tight py-4">
+              <div class="card card-md">
+                <div class="card-body">
+                  <div class="empty">
+                    <div class="empty-icon"><i class="ti ti-file-spreadsheet icon text-primary"></i></div>
+                    <p class="empty-title">Open or create a CSV to start</p>
+                    <p class="empty-subtitle text-secondary">Your accounts live in a CSV file on your computer. Every change you make here is written straight back to it, and nothing is uploaded.</p>
+                    <div class="empty-action d-flex flex-wrap justify-content-center gap-2">
+                      <button type="button" class="btn btn-primary" id="reconnectBtn" hidden></button>
+                      <button type="button" class="btn btn-primary" id="startOpenBtn"><i class="ti ti-file-text icon"></i>Open CSV</button>
+                      <button type="button" class="btn" id="startNewBtn"><i class="ti ti-file-plus icon"></i>New CSV</button>
+                    </div>
+                    <div class="mt-3 d-flex gap-3 justify-content-center">
+                      <button type="button" class="btn btn-link btn-sm" id="sampleBtn"><i class="ti ti-flask icon"></i>Try sample data</button>
+                      <button type="button" class="btn btn-link btn-sm link-secondary" id="forgetBtn" hidden>Forget this file</button>
+                    </div>
                   </div>
+                  <input type="file" id="fileInput" accept=".csv,text/csv" hidden>
+                  <input type="file" id="folderInput" webkitdirectory hidden>
+                  <div class="alert alert-danger mt-3 mb-0" id="startError" role="alert" hidden></div>
                 </div>
-                <input type="file" id="fileInput" accept=".csv,text/csv" hidden>
-                <input type="file" id="folderInput" webkitdirectory hidden>
-                <div class="alert alert-danger mt-3 mb-0" id="startError" role="alert" hidden></div>
-              </div>
-              <div class="card-body border-top" id="folderPanel" hidden>
-                <h3 class="card-title" id="folderTitle">Choose a CSV</h3>
-                <div class="list-group list-group-flush mb-3" id="folderList"></div>
-                <form id="newFileForm">
-                  <label class="form-label" for="newFileName">New CSV in this folder</label>
-                  <div class="input-group">
-                    <input class="form-control" id="newFileName" value="money.csv" required pattern="[^/\\]+\.csv" title="A file name ending in .csv">
-                    <button type="submit" class="btn"><i class="ti ti-plus me-1"></i>Create</button>
-                  </div>
-                </form>
+                <div class="card-body border-top" id="folderPanel" hidden>
+                  <h3 class="card-title" id="folderTitle">Choose a CSV</h3>
+                  <div class="list-group list-group-flush mb-3" id="folderList"></div>
+                  <form id="newFileForm">
+                    <label class="form-label" for="newFileName">New CSV in this folder</label>
+                    <div class="input-group">
+                      <input class="form-control" id="newFileName" value="money.csv" required pattern="[^/\\]+\.csv" title="A file name ending in .csv">
+                      <button type="submit" class="btn"><i class="ti ti-plus icon"></i>Create</button>
+                    </div>
+                  </form>
+                </div>
               </div>
             </div>
           </div>
 
           <!-- The ledger -->
           <div id="ledger" hidden>
-            <div class="row row-cards mb-3">
-              <div class="col-4"><div class="card card-sm"><div class="card-body d-flex align-items-center">
-                <span class="avatar bg-blue-lt me-3"><i class="ti ti-arrow-down-left fs-2"></i></span>
-                <div><div class="subheader">Total in</div><div class="h2 mb-0 text-blue" id="totalIn"></div></div>
-              </div></div></div>
-              <div class="col-4"><div class="card card-sm"><div class="card-body d-flex align-items-center">
-                <span class="avatar bg-red-lt me-3"><i class="ti ti-arrow-up-right fs-2"></i></span>
-                <div><div class="subheader">Total out</div><div class="h2 mb-0 text-red" id="totalOut"></div></div>
-              </div></div></div>
-              <div class="col-4"><div class="card card-sm"><div class="card-body d-flex align-items-center">
-                <span class="avatar bg-primary text-white me-3"><i class="ti ti-scale fs-2"></i></span>
-                <div><div class="subheader">Balance (in − out)</div><div class="h2 mb-0" id="balance"></div></div>
-                <div class="ms-auto text-secondary small" id="rowCount"></div>
-              </div></div></div>
+            <div class="card mb-3">
+              <div class="card-header">
+                <ul class="nav nav-tabs card-header-tabs" id="accountTabs" role="tablist"></ul>
+              </div>
+              <div class="card-body">
+                <div class="row row-cards">
+                  <div class="col-sm-4">
+                    <div class="card card-sm"><div class="card-body"><div class="row align-items-center">
+                      <div class="col-auto"><span class="bg-green text-white avatar"><i class="ti ti-arrow-down-left icon"></i></span></div>
+                      <div class="col"><div class="text-secondary">Total in</div><div class="h2 mb-0 text-success" id="totalIn"></div></div>
+                    </div></div></div>
+                  </div>
+                  <div class="col-sm-4">
+                    <div class="card card-sm"><div class="card-body"><div class="row align-items-center">
+                      <div class="col-auto"><span class="bg-red text-white avatar"><i class="ti ti-arrow-up-right icon"></i></span></div>
+                      <div class="col"><div class="text-secondary">Total out</div><div class="h2 mb-0 text-danger" id="totalOut"></div></div>
+                    </div></div></div>
+                  </div>
+                  <div class="col-sm-4">
+                    <div class="card card-sm"><div class="card-body"><div class="row align-items-center">
+                      <div class="col-auto"><span class="bg-blue text-white avatar" id="balanceIcon"><i class="ti ti-scale icon"></i></span></div>
+                      <div class="col"><div class="text-secondary">Balance (in − out)</div><div class="h2 mb-0 text-primary" id="balance"></div></div>
+                    </div></div></div>
+                  </div>
+                </div>
+                <div class="text-secondary small mt-3" id="allNote" hidden>
+                  <i class="ti ti-info-circle icon" data-bs-toggle="tooltip" title="A transfer moves money between your own accounts, so its two sides cancel out. Each account's own tab includes its transfers."></i>
+                  Transfers between your accounts are left out of these totals.
+                </div>
+              </div>
             </div>
 
             <div class="card">
-              <div class="card-header py-2">
-                <form class="row g-2 align-items-end w-100" id="filters" role="search">
-                  <div class="col-auto"><label class="form-label small mb-1" for="fFrom">From</label><input type="date" class="form-control form-control-sm" id="fFrom"></div>
-                  <div class="col-auto"><label class="form-label small mb-1" for="fTo">To</label><input type="date" class="form-control form-control-sm" id="fTo"></div>
-                  <div class="col"><label class="form-label small mb-1" for="fSearch">Search</label>
-                    <div class="input-icon"><span class="input-icon-addon"><i class="ti ti-search"></i></span><input type="search" class="form-control form-control-sm" id="fSearch" placeholder="Description or note"></div></div>
-                  <div class="col-2"><label class="form-label small mb-1" for="fPerson">Person</label><select class="form-select form-select-sm" id="fPerson"><option value="">Everyone</option></select></div>
-                  <div class="col-auto"><button type="reset" class="btn btn-sm" id="fClear"><i class="ti ti-x me-1"></i>Clear</button></div>
-                  <div class="col-auto ms-auto"><button type="button" class="btn btn-sm btn-primary" id="addBtn" aria-keyshortcuts="N" title="Add a row (N)"><i class="ti ti-plus me-1"></i>Add row</button></div>
+              <div class="card-header">
+                <h3 class="card-title">Entries</h3>
+                <div class="card-actions text-secondary" id="rowCount"></div>
+              </div>
+              <div class="card-body border-bottom">
+                <form class="row g-2 align-items-end" id="filters" role="search">
+                  <div class="col-sm-2"><label class="form-label" for="fFrom">From</label><input type="date" class="form-control" id="fFrom"></div>
+                  <div class="col-sm-2"><label class="form-label" for="fTo">To</label><input type="date" class="form-control" id="fTo"></div>
+                  <div class="col"><label class="form-label" for="fSearch">Search</label>
+                    <div class="input-icon"><span class="input-icon-addon"><i class="ti ti-search icon"></i></span><input type="search" class="form-control" id="fSearch" placeholder="Description or note"></div></div>
+                  <div class="col-sm-2"><label class="form-label" for="fPerson">Person</label><select class="form-select" id="fPerson"><option value="">Everyone</option></select></div>
+                  <div class="col-auto"><button type="reset" class="btn" id="fClear"><i class="ti ti-x icon"></i>Clear</button></div>
                 </form>
               </div>
-              <div id="grid"></div>
+              <div id="grid" role="region" aria-label="Entries"></div>
             </div>
           </div>
 
         </div>
       </div>
 
-      <footer class="footer footer-transparent d-print-none py-2">
-        <div class="container-fluid d-flex text-secondary small gap-3">
-          <span><i class="ti ti-shield-lock me-1"></i>Your data stays on this computer.</span>
-          <span>Click a cell to edit. <kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels, <kbd>Tab</kbd> next cell, <kbd>N</kbd> new row.</span>
-          <span class="ms-auto"><span id="offlineState"></span> Version <span id="appVersion"></span></span>
+      <footer class="footer footer-transparent d-print-none">
+        <div class="container-xl">
+          <div class="row text-center align-items-center">
+            <div class="col-lg-auto text-secondary"><i class="ti ti-shield-lock icon"></i> Your data stays on this computer.
+              <kbd>N</kbd> adds an entry, double-click a row to edit it.</div>
+            <div class="col-lg-auto ms-lg-auto text-secondary"><span id="offlineState"></span> Version <span id="appVersion"></span></div>
+          </div>
         </div>
       </footer>
     </div>
   </div>
 
+  <!-- Add / edit an entry -->
+  <div class="modal modal-blur fade" id="entryModal" tabindex="-1" aria-labelledby="entryTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+      <form class="modal-content" id="entryForm" novalidate>
+        <div class="modal-header">
+          <h5 class="modal-title" id="entryTitle">Add entry</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <div class="form-label">Type</div>
+            <div class="form-selectgroup w-100">
+              <label class="form-selectgroup-item flex-fill"><input type="radio" name="type" value="in" class="form-selectgroup-input" checked><span class="form-selectgroup-label"><i class="ti ti-arrow-down-left icon text-success me-1"></i>Money in</span></label>
+              <label class="form-selectgroup-item flex-fill"><input type="radio" name="type" value="out" class="form-selectgroup-input"><span class="form-selectgroup-label"><i class="ti ti-arrow-up-right icon text-danger me-1"></i>Money out</span></label>
+              <label class="form-selectgroup-item flex-fill"><input type="radio" name="type" value="transfer" class="form-selectgroup-input"><span class="form-selectgroup-label"><i class="ti ti-arrows-exchange icon text-primary me-1"></i>Transfer</span></label>
+            </div>
+          </div>
+          <div id="normalFields">
+            <div class="mb-3">
+              <label class="form-label required" for="eAccount">Account</label>
+              <select class="form-select" id="eAccount" name="account"></select>
+              <div class="invalid-feedback" data-for="account"></div>
+              <div class="form-hint" id="accountLimit" hidden></div>
+            </div>
+            <div class="mb-3" id="newAccountRow" hidden>
+              <label class="form-label required" for="eNewAccount">New account name</label>
+              <input class="form-control" id="eNewAccount" name="newAccount" maxlength="40" placeholder="For example Business or Savings">
+              <div class="invalid-feedback" data-for="newAccount"></div>
+            </div>
+          </div>
+          <div class="row" id="transferFields" hidden>
+            <div class="col-6 mb-3">
+              <label class="form-label required" for="eFrom">From account</label>
+              <select class="form-select" id="eFrom" name="from"></select>
+              <div class="invalid-feedback" data-for="from"></div>
+            </div>
+            <div class="col-6 mb-3">
+              <label class="form-label required" for="eTo">To account</label>
+              <select class="form-select" id="eTo" name="to"></select>
+              <div class="invalid-feedback" data-for="to"></div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="col-6 mb-3">
+              <label class="form-label required" for="eDate">Date</label>
+              <input type="date" class="form-control" id="eDate" name="date">
+              <div class="invalid-feedback" data-for="date"></div>
+            </div>
+            <div class="col-6 mb-3">
+              <label class="form-label required" for="eAmount">Amount</label>
+              <div class="input-group has-validation">
+                <span class="input-group-text">₹</span>
+                <input class="form-control" id="eAmount" name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00">
+                <div class="invalid-feedback" data-for="amount"></div>
+              </div>
+            </div>
+          </div>
+          <div class="mb-3" id="personRow">
+            <label class="form-label required" for="ePerson">Person</label>
+            <input class="form-control" id="ePerson" name="person" list="personList" autocomplete="off" placeholder="Who the money came from or went to">
+            <datalist id="personList"></datalist>
+            <div class="invalid-feedback" data-for="person"></div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="eDescription">Description</label>
+            <input class="form-control" id="eDescription" name="description" autocomplete="off">
+          </div>
+          <div>
+            <label class="form-label" for="eNote">Note</label>
+            <input class="form-control" id="eNote" name="note" autocomplete="off">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-link link-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-primary ms-auto" id="entrySave"><i class="ti ti-device-floppy icon"></i>Save entry</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Confirm a change or a delete -->
+  <div class="modal modal-blur fade" id="confirmModal" tabindex="-1" aria-labelledby="confirmTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+      <div class="modal-content">
+        <div class="modal-status" id="confirmStatus"></div>
+        <div class="modal-body py-4">
+          <h3 id="confirmTitle"></h3>
+          <div class="text-secondary" id="confirmBody"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-link link-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn ms-auto" id="confirmOk"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Update prompt (shown when a new version has downloaded and is waiting) -->
   <div class="toast-container position-fixed bottom-0 end-0 p-3">
-    <div class="toast" id="updateToast" role="status" aria-live="polite">
+    <div class="toast" id="updateToast" role="status" aria-live="polite" data-bs-autohide="false">
       <div class="toast-header">
-        <i class="ti ti-refresh me-2 text-blue"></i><strong class="me-auto">Update available</strong>
+        <i class="ti ti-refresh icon text-primary me-2"></i><strong class="me-auto">Update available</strong>
         <button type="button" class="btn-close" id="updateLater" aria-label="Later"></button>
       </div>
       <div class="toast-body">
-        <p class="mb-2" id="updateText"></p>
-        <button type="button" class="btn btn-primary btn-sm" id="updateReload"><i class="ti ti-reload me-1"></i>Reload</button>
+        <p id="updateText"></p>
+        <button type="button" class="btn btn-primary btn-sm" id="updateReload"><i class="ti ti-reload icon"></i>Reload</button>
         <button type="button" class="btn btn-sm" id="updateLater2">Later</button>
       </div>
     </div>

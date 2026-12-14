@@ -1,11 +1,14 @@
-// UI: Tabler page, Tabulator grid. Data logic lives in csv.js / ledger.js / storage.js.
-import { readLedger, writeLedger, normalizeRecord, newId, TEMPLATE_CSV } from './csv.js';
-import { totals, matches, people } from './ledger.js';
+// The interface. Stock Tabler markup and components (window.tabler) and AG Grid's default Quartz theme (window.agGrid).
+// Data logic lives in csv.js / ledger.js (pure, unit tested) and file access in storage.js.
+import { readLedger, writeLedger, TEMPLATE_CSV } from './csv.js';
+import {
+  tabTotals, matches, people, accounts, pairedTransfers, isOrphanTransfer, validateEntry, entryRecords, entryRows,
+  entryForm, replaceEntry, removeEntry, entryChanges, entryAccount, MAX_ACCOUNTS, NEW_ACCOUNT,
+} from './ledger.js';
 import * as fs from './storage.js';
 import { initPWA } from './pwa.js';
 
 const $ = (id) => document.getElementById(id);
-const FIELDS = ['date', 'description', 'person', 'in', 'out', 'note'];
 
 const state = {
   records: [],
@@ -14,22 +17,19 @@ const state = {
   dirty: false,
   saving: Promise.resolve(),
   dir: null,
-  freshId: null, // the row just added with Add row, until something is typed into it
+  tab: '', // '' is the All tab
+  editing: null, // { rows, form } while the form edits an existing entry
 };
 let grid = null;
-let editingCell = null;
+let paired = new Set();
 
 // ---------- formatting ----------
-const money = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const fmt = (n) => money.format(n);
+const money = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
+const fmtMoney = (v) => (typeof v === 'number' ? money.format(v) : (v ?? ''));
 const fmtDate = (iso) => /^\d{4}-\d{2}-\d{2}$/.test(iso || '')
-  ? new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+  ? new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
   : (iso || '');
-const today = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 function h(tag, props = {}, ...children) {
   const n = document.createElement(tag);
@@ -42,13 +42,39 @@ function h(tag, props = {}, ...children) {
   for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) n.append(c);
   return n;
 }
-const icon = (name, cls = '') => h('i', { class: `ti ti-${name} ${cls}`.trim() });
+const icon = (name, cls = '') => h('i', { class: `ti ti-${name} icon ${cls}`.trim() });
 
-// ---------- theme ----------
+// ---------- theme: Tabler's data-bs-theme and AG Grid's own data-ag-theme-mode switch together ----------
 function setTheme(mode) {
   document.documentElement.setAttribute('data-bs-theme', mode);
+  document.body.dataset.agThemeMode = mode;
   localStorage.setItem('amui.theme', mode);
   $('themeBtn').replaceChildren(icon(mode === 'dark' ? 'sun' : 'moon'));
+}
+
+// ---------- modals (Tabler's bundled Bootstrap Modal) ----------
+const modal = (id) => tabler.Modal.getOrCreateInstance($(id));
+const modalOpen = () => !!document.querySelector('.modal.show');
+function hideThen(id, fn) {
+  if (!$(id).classList.contains('show')) { fn(); return; }
+  $(id).addEventListener('hidden.bs.modal', fn, { once: true });
+  modal(id).hide();
+}
+
+/** Tabler confirm modal. Resolves true when OK is pressed, false when it is closed any other way. */
+function confirmModal({ title, body, ok, danger = false }) {
+  return new Promise((resolve) => {
+    let answer = false;
+    $('confirmTitle').textContent = title;
+    $('confirmBody').replaceChildren(body);
+    $('confirmStatus').className = 'modal-status ' + (danger ? 'bg-danger' : 'bg-primary');
+    $('confirmOk').className = 'btn ms-auto ' + (danger ? 'btn-danger' : 'btn-primary');
+    $('confirmOk').replaceChildren(icon(danger ? 'trash' : 'check'), ok);
+    $('confirmOk').onclick = () => { answer = true; modal('confirmModal').hide(); };
+    $('confirmModal').addEventListener('shown.bs.modal', () => $('confirmOk').focus(), { once: true });
+    $('confirmModal').addEventListener('hidden.bs.modal', () => resolve(answer), { once: true });
+    modal('confirmModal').show();
+  });
 }
 
 // ---------- opening files ----------
@@ -60,17 +86,16 @@ function showError(msg) {
 function load(text, source) {
   const parsed = readLedger(text);
   if (parsed.missing.length && parsed.records.length) {
-    throw new Error(`This CSV has no ${parsed.missing.join(' or ')} column. Expected columns: date, description, person, in, out, note.`);
+    throw new Error(`This CSV has no ${parsed.missing.join(' or ')} column. Expected columns: account, date, description, person, in, out, note, transfer_id.`);
   }
-  Object.assign(state, { records: parsed.records, extras: parsed.extras, source, dirty: false, freshId: null });
+  Object.assign(state, { records: parsed.records, extras: parsed.extras, source, dirty: false, tab: '' });
   showError('');
   $('start').hidden = true;
   $('ledger').hidden = false;
+  $('pageHeader').hidden = false;
   $('fileStatus').hidden = false;
   $('filters').reset();
-  fitGrid();
-  grid.redraw(true); // the grid was built while hidden; re-measure the header now it is visible
-  grid.replaceData(state.records.map(toRow)).then(refresh);
+  render();
   setSaveState(source.kind === 'file' ? 'Saved' : 'Not saved to a file yet', source.kind === 'file' ? 'ok' : '');
 }
 
@@ -86,20 +111,17 @@ const guard = (fn) => async (...a) => {
   catch (e) { if (e?.name !== 'AbortError') { showStart(true); showError(e?.message || String(e)); } }
 };
 
-/** Back to the start card (to pick another file). Returns false if the user chose to stay. */
+/** Back to the start screen (to pick another file). Returns false if the user chose to stay. */
 function showStart(force = false) {
   if (!force && state.dirty && !confirm('You have changes that are not downloaded yet. Leave them?')) return false;
   state.dirty = false;
-  $('ledger').hidden = true;
+  for (const id of ['ledger', 'pageHeader', 'fileStatus', 'downloadBtn']) $(id).hidden = true;
   $('start').hidden = false;
-  $('fileStatus').hidden = true;
-  $('downloadBtn').hidden = true;
   return true;
 }
 
 function folderItem(label, onclick) {
-  return h('button', { type: 'button', class: 'list-group-item list-group-item-action d-flex align-items-center', onclick },
-    icon('file-spreadsheet', 'me-2 text-green'), label);
+  return h('button', { type: 'button', class: 'list-group-item list-group-item-action', onclick }, icon('file-spreadsheet', 'text-green me-2'), label);
 }
 
 async function showFolder(dir) {
@@ -126,8 +148,7 @@ async function initReconnect() {
   if (!fs.hasFS) return;
   const saved = await fs.recall();
   if (!saved?.handle) return;
-  $('reconnectBtn').replaceChildren(icon('plug-connected', 'me-2'),
-    saved.kind === 'folder' ? `Reopen ${saved.file}` : `Reopen ${saved.handle.name}`);
+  $('reconnectBtn').replaceChildren(icon('plug-connected'), saved.kind === 'folder' ? `Reopen ${saved.file}` : `Reopen ${saved.handle.name}`);
   $('reconnectBtn').onclick = guard(async () => {
     if (saved.kind === 'folder') {
       if (!(await fs.ensurePermission(saved.handle))) throw new Error('Permission to the folder was not given.');
@@ -145,8 +166,8 @@ async function initReconnect() {
 function setSaveState(text, kind = '') {
   $('fileName').textContent = state.source?.name ?? '';
   $('saveState').replaceChildren(
-    kind === 'ok' ? icon('check', 'me-1 text-green') : kind === 'busy' ? icon('loader-2', 'me-1') : kind ? icon('alert-triangle', 'me-1 text-yellow') : '',
-    text);
+    kind === 'ok' ? icon('check', 'text-green') : kind === 'busy' ? icon('loader-2') : kind ? icon('alert-triangle', 'text-yellow') : '',
+    ' ', text);
   $('downloadBtn').hidden = state.source?.kind !== 'memory' && kind !== 'err';
 }
 
@@ -175,7 +196,7 @@ function persist() {
       setSaveState('Saved', 'ok');
     } catch (e) {
       state.dirty = true;
-      setSaveState(`Not saved (${e.message}). Close the file in Excel and edit again, or download a copy.`, 'err');
+      setSaveState(`Not saved (${e.message}). Close the file in Excel and try again, or download a copy.`, 'err');
     }
   });
 }
@@ -190,169 +211,271 @@ function downloadCSV() {
 
 window.addEventListener('beforeunload', (e) => { if (state.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
-// ---------- grid ----------
-const toRow = (r) => ({ ...r, issues: [...r.issues] });
-const filterValues = () => ({ from: $('fFrom').value, to: $('fTo').value, search: $('fSearch').value, person: $('fPerson').value });
+// ---------- grid (AG Grid, default Quartz theme, read-only) ----------
+const filterValues = () => ({ account: state.tab, from: $('fFrom').value, to: $('fTo').value, search: $('fSearch').value, person: $('fPerson').value });
+const amountCompare = (a, b) => (typeof a === 'number' ? a : -Infinity) - (typeof b === 'number' ? b : -Infinity);
 
-function amountCell(color) {
-  return (c) => {
-    const v = c.getValue();
-    if (v === null || v === undefined || v === '') return '';
-    if (typeof v !== 'number') return `<span class="text-yellow">${esc(v)}</span>`;
-    return `<span class="text-${color}">${esc(fmt(v))}</span>`;
-  };
+function descriptionCell(p) {
+  const r = p.data;
+  const out = h('div', { class: 'd-flex align-items-center gap-2 h-100' }, h('span', { class: 'text-truncate' }, r.description));
+  if (r.transfer_id) {
+    out.append(isOrphanTransfer(r, paired)
+      ? h('span', { class: 'badge bg-yellow-lt', title: `The other side of transfer ${r.transfer_id} is missing from the file.` }, icon('alert-triangle'), 'Transfer, one side only')
+      : h('span', { class: 'badge bg-blue-lt', title: `Transfer ${r.transfer_id}: both sides are in the file` }, 'Transfer'));
+  }
+  if (r.issues.length) out.append(h('span', { class: 'badge bg-yellow-lt', title: r.issues.join('. ') }, icon('alert-triangle'), 'Check'));
+  return out;
+}
+
+function actionsCell(p) {
+  return h('div', { class: 'd-flex align-items-center gap-1 h-100' },
+    h('button', { type: 'button', class: 'btn btn-sm btn-icon btn-ghost-primary', 'aria-label': 'Edit entry', title: 'Edit', onclick: () => openEntry(p.data) }, icon('pencil')),
+    h('button', { type: 'button', class: 'btn btn-sm btn-icon btn-ghost-danger', 'aria-label': 'Delete entry', title: 'Delete', onclick: () => deleteEntry(p.data) }, icon('trash')));
 }
 
 function buildGrid() {
-  const amountEditor = { min: 0, step: 0.01, selectContents: true };
-  grid = new Tabulator('#grid', {
-    index: 'id',
-    height: '400px', // set to fill the window in fitGrid()
-    layout: 'fitColumns',
-    placeholder: 'No rows. Press Add row to start.',
-    validationMode: 'blocking',
-    // Tabulator's auto-resize observer redraws every row when the grid scrolls into view, which closes an open
-    // cell editor; fitGrid() handles window resizes instead.
-    autoResize: false,
-    // Tabulator 6.7.1 maps printable characters to legacy key codes, so typing ' " ! # $ % & ( fires its
-    // navigation/scroll bindings. Turn them off; Tab / Shift+Tab are handled below.
-    keybindings: false,
-    rowFormatter: (row) => {
-      const issues = row.getData().issues ?? [];
-      row.getElement().classList.toggle('row-invalid', issues.length > 0);
-      row.getElement().title = issues.join('. ');
-    },
-    columns: [
-      { title: 'Date', field: 'date', width: 130, sorter: 'string', editor: 'date', formatter: (c) => esc(fmtDate(c.getValue())) },
-      { title: 'Description', field: 'description', minWidth: 220, editor: 'input', formatter: (c) => esc(c.getValue()) },
-      { title: 'Person', field: 'person', width: 170, editor: 'list', formatter: (c) => esc(c.getValue()),
-        editorParams: { valuesLookup: 'all', autocomplete: true, freetext: true, allowEmpty: true, listOnEmpty: true } },
-      { title: 'In', field: 'in', width: 140, hozAlign: 'right', headerHozAlign: 'right', cssClass: 'num', sorter: 'number',
-        editor: 'number', editorParams: amountEditor, validator: ['min:0'], formatter: amountCell('blue') },
-      { title: 'Out', field: 'out', width: 140, hozAlign: 'right', headerHozAlign: 'right', cssClass: 'num', sorter: 'number',
-        editor: 'number', editorParams: amountEditor, validator: ['min:0'], formatter: amountCell('red') },
-      { title: 'Note', field: 'note', minWidth: 200, editor: 'input', formatter: (c) => esc(c.getValue()) },
-      { title: '', field: '_del', width: 52, headerSort: false, hozAlign: 'center', resizable: false,
-        formatter: () => '<button type="button" class="btn btn-ghost-danger btn-icon btn-sm" aria-label="Delete row" title="Delete row"><i class="ti ti-trash"></i></button>',
-        cellClick: (e, cell) => deleteRow(cell.getRow()) },
+  const { createGrid, themeQuartz, ModuleRegistry, AllCommunityModule } = agGrid;
+  if (ModuleRegistry && AllCommunityModule) ModuleRegistry.registerModules([AllCommunityModule]);
+  const amountCol = (field, headerName, cellClass) => ({
+    field, headerName, type: 'rightAligned', cellClass, filter: 'agNumberColumnFilter', comparator: amountCompare,
+    valueFormatter: (p) => fmtMoney(p.value), maxWidth: 170,
+  });
+  grid = createGrid($('grid'), {
+    theme: themeQuartz,
+    rowData: [],
+    getRowId: (p) => p.data.id,
+    domLayout: 'autoHeight',
+    pagination: true,
+    paginationPageSize: 50,
+    overlayNoRowsTemplate: 'No entries here yet. Press Add entry to start.',
+    defaultColDef: { editable: false, sortable: true, filter: true, resizable: true, flex: 1, minWidth: 110 },
+    columnDefs: [
+      { field: 'account', headerName: 'Account', hide: true, maxWidth: 160 },
+      { field: 'date', headerName: 'Date', sort: 'asc', maxWidth: 150, valueFormatter: (p) => fmtDate(p.value),
+        filter: 'agDateColumnFilter', filterParams: { comparator: (f, v) => (v < isoDate(f) ? -1 : v > isoDate(f) ? 1 : 0) } },
+      { field: 'description', headerName: 'Description', flex: 2, minWidth: 200, cellRenderer: descriptionCell },
+      { field: 'person', headerName: 'Person' },
+      amountCol('in', 'In', 'text-success'),
+      amountCol('out', 'Out', 'text-danger'),
+      { field: 'note', headerName: 'Note', flex: 2 },
+      { colId: 'actions', headerName: '', sortable: false, filter: false, resizable: false, flex: 0, width: 100, minWidth: 100, cellRenderer: actionsCell },
     ],
+    isExternalFilterPresent: () => true,
+    doesExternalFilterPass: (node) => matches(node.data, filterValues()),
+    onModelUpdated: showTotals,
+    onRowDoubleClicked: (e) => openEntry(e.data),
   });
-  grid.on('dataFiltered', (filters, rows) => showTotals(rows.map((r) => r.getData())));
-  grid.on('cellEditing', (c) => { editingCell = c; });
-  grid.on('cellEdited', (c) => { editingCell = null; onCellEdited(c); });
-  grid.on('cellEditCancelled', (c) => {
-    editingCell = null;
-    // Esc on a just-added row with nothing typed yet discards the row.
-    const d = c.getRow().getData();
-    if (d.id === state.freshId && !d.description && !d.person && !d.note && d.in === null && d.out === null) {
-      state.freshId = null;
-      state.records = state.records.filter((r) => r.id !== d.id);
-      removeRow(c.getRow());
-      persist();
-    }
-  });
-  // Tab / Shift+Tab: save this cell and open the next (or previous) one in the same row.
-  $('grid').addEventListener('keydown', (e) => {
-    const c = editingCell;
-    if (e.key !== 'Tab' || !c || !c.getElement().classList.contains('tabulator-editing')) return;
-    const next = FIELDS[FIELDS.indexOf(c.getField()) + (e.shiftKey ? -1 : 1)];
-    if (!next) return; // past the last cell: let Tab leave the grid
-    e.preventDefault();
-    e.stopPropagation();
-    const row = c.getRow();
-    document.activeElement?.blur(); // commits the current editor
-    setTimeout(() => row.getCell(next).edit(true));
-  }, true); // capture phase: runs before the editor's own key handling
-  grid.setFilter((data) => matches(data, filterValues()));
 }
 
-/** Make the grid fill the window below its own top edge. */
-function fitGrid() {
-  if ($('ledger').hidden || !grid) return;
-  const top = $('grid').getBoundingClientRect().top + window.scrollY;
-  const footer = document.querySelector('.footer').offsetHeight;
-  grid.setHeight(Math.max(240, window.innerHeight - top - footer - 24));
+function showTotals() {
+  if (!grid) return;
+  const rows = [];
+  grid.forEachNodeAfterFilter((n) => { if (n.data) rows.push(n.data); });
+  const t = tabTotals(rows, { all: !state.tab, paired });
+  $('totalIn').textContent = money.format(t.totalIn);
+  $('totalOut').textContent = money.format(t.totalOut);
+  $('balance').textContent = money.format(t.balance);
+  $('balance').className = 'h2 mb-0 ' + (t.balance < 0 ? 'text-danger' : 'text-primary');
+  $('balanceIcon').className = 'text-white avatar ' + (t.balance < 0 ? 'bg-red' : 'bg-blue');
+  const inTab = state.records.filter((r) => matches(r, { account: state.tab })).length;
+  $('rowCount').textContent = `Showing ${rows.length} of ${inTab} ${inTab === 1 ? 'entry' : 'entries'}`;
 }
 
-function onCellEdited(cell) {
-  const row = cell.getRow();
-  const data = row.getData();
-  const i = state.records.findIndex((r) => r.id === data.id);
-  const rec = normalizeRecord({ ...data, in: data.in ?? '', out: data.out ?? '', extra: state.records[i]?.extra ?? {} });
-  state.records[i] = rec;
-  if (data.id === state.freshId) state.freshId = null;
-  // Re-render the row only when normalising changed something (that would close an editor opened by Tab).
-  const changed = FIELDS.some((f) => rec[f] !== data[f]) || rec.issues.length !== (data.issues?.length ?? 0);
-  if (changed) row.update(toRow(rec)).then(() => row.reformat());
-  refresh();
-  persist();
+function renderTabs() {
+  const list = accounts(state.records);
+  if (state.tab && !list.some((a) => a.toLowerCase() === state.tab.toLowerCase())) state.tab = '';
+  const tab = (value, label, count) => h('li', { class: 'nav-item', role: 'presentation' },
+    h('button', { type: 'button', role: 'tab', class: 'nav-link' + (state.tab === value ? ' active' : ''), 'aria-selected': String(state.tab === value),
+      'data-account': value, onclick: () => { state.tab = value; render(); } },
+    label, h('span', { class: 'badge bg-secondary-lt ms-2' }, String(count))));
+  $('accountTabs').replaceChildren(
+    tab('', 'All', state.records.length),
+    ...list.map((a) => tab(a, a, state.records.filter((r) => matches(r, { account: a })).length)));
 }
 
-function addRow() {
-  if (!state.source) return;
-  const rec = normalizeRecord({ id: newId(), date: today() });
-  state.records.push(rec);
-  state.freshId = rec.id;
-  $('filters').reset();
-  grid.refreshFilter();
-  grid.addRow(toRow(rec), false).then((row) => {
-    row.scrollTo();
-    row.getCell('description').edit(true);
-    refresh();
-  });
-  persist();
-}
-
-// Tabulator marks failed validation in a setTimeout; deleting the row in the same tick makes that throw.
-// So close any open editor first and remove the row one tick later.
-function removeRow(row) {
-  if (editingCell?.getElement().classList.contains('tabulator-editing')) editingCell.cancelEdit();
-  setTimeout(() => { row.delete().then(refresh); });
-}
-
-function deleteRow(row) {
-  const r = row.getData();
-  const amount = typeof r.in === 'number' ? `in ${fmt(r.in)}` : typeof r.out === 'number' ? `out ${fmt(r.out)}` : '';
-  if (!confirm(`Delete this row?\n\n${fmtDate(r.date)}  ${r.description || '(no description)'}  ${amount}`)) return;
-  state.records = state.records.filter((x) => x.id !== r.id);
-  removeRow(row);
-  persist();
-}
-
-function showTotals(rows) {
-  const t = totals(rows);
-  $('totalIn').textContent = fmt(t.totalIn);
-  $('totalOut').textContent = fmt(t.totalOut);
-  $('balance').textContent = (t.balance < 0 ? '−' : '') + fmt(Math.abs(t.balance));
-  $('balance').className = 'h2 mb-0 ' + (t.balance < 0 ? 'text-red' : 'text-blue');
-  $('rowCount').textContent = `Showing ${rows.length} of ${state.records.length} rows`;
-}
-
-/** Recompute totals and the Person list after data changes. */
-function refresh() {
-  showTotals(grid.getData('active'));
-  const sel = $('fPerson'), cur = sel.value, names = people(state.records);
+/** Redraw everything after the records or the tab change. */
+function render() {
+  paired = pairedTransfers(state.records);
+  renderTabs();
+  $('allNote').hidden = !!state.tab;
+  const tabRows = state.records.filter((r) => matches(r, { account: state.tab }));
+  const sel = $('fPerson'), cur = sel.value, names = people(tabRows);
   sel.replaceChildren(h('option', { value: '' }, 'Everyone'), ...names.map((n) => h('option', { value: n }, n)));
   sel.value = names.includes(cur) ? cur : '';
+  grid.setColumnsVisible(['account'], !state.tab);
+  grid.setGridOption('rowData', state.records);
+  grid.onFilterChanged();
+  showTotals();
+}
+
+// ---------- add / edit form ----------
+const FIELD_IDS = { account: 'eAccount', newAccount: 'eNewAccount', from: 'eFrom', to: 'eTo', date: 'eDate', amount: 'eAmount', person: 'ePerson' };
+const formType = () => document.querySelector('#entryForm input[name="type"]:checked')?.value ?? 'in';
+
+function defaultAccount(list) {
+  const last = localStorage.getItem('amui.account');
+  return state.tab || list.find((a) => a === last) || list[0];
+}
+
+function fillSelect(sel, list, value, withNew = false) {
+  const full = list.length >= MAX_ACCOUNTS;
+  sel.replaceChildren(...list.map((a) => h('option', { value: a }, a)),
+    withNew ? h('option', { value: NEW_ACCOUNT, disabled: full }, full ? `+ New account (limit of ${MAX_ACCOUNTS} reached)` : '+ New account…') : null);
+  sel.value = value ?? '';
+}
+
+function syncFormType() {
+  const t = formType();
+  $('normalFields').hidden = t === 'transfer';
+  $('transferFields').hidden = t !== 'transfer';
+  $('personRow').hidden = t === 'transfer';
+  $('newAccountRow').hidden = t === 'transfer' || $('eAccount').value !== NEW_ACCOUNT;
+  $('eDescription').placeholder = t === 'transfer' ? 'Transfer' : '';
+}
+
+function clearErrors() {
+  for (const el of document.querySelectorAll('#entryForm .is-invalid')) el.classList.remove('is-invalid');
+  for (const el of document.querySelectorAll('#entryForm .invalid-feedback')) el.textContent = '';
+}
+
+function openEntry(row = null) {
+  if (!state.source) return;
+  const list = accounts(state.records);
+  const f = row ? entryForm(row, state.records) : null;
+  state.editing = row ? { rows: entryRows(row, state.records), form: f } : null;
+  const acct = f?.account || defaultAccount(list);
+  const other = list.find((a) => a !== acct) ?? '';
+  $('entryTitle').textContent = !row ? 'Add entry' : f.type === 'transfer' ? 'Edit transfer' : 'Edit entry';
+  for (const r of document.querySelectorAll('#entryForm input[name="type"]')) r.checked = r.value === (f?.type ?? 'in');
+  fillSelect($('eAccount'), list, f ? (f.type === 'transfer' ? acct : f.account) : acct, true);
+  $('accountLimit').hidden = list.length < MAX_ACCOUNTS;
+  $('accountLimit').textContent = `You have ${MAX_ACCOUNTS} accounts, the most this app allows.`;
+  fillSelect($('eFrom'), list, f?.type === 'transfer' ? f.from : acct);
+  fillSelect($('eTo'), list, f?.type === 'transfer' ? f.to : other);
+  $('eNewAccount').value = '';
+  $('eDate').value = f?.date || isoDate(new Date());
+  $('eAmount').value = f?.amount ?? '';
+  $('ePerson').value = f?.person ?? '';
+  $('eDescription').value = f?.description ?? '';
+  $('eNote').value = f?.note ?? '';
+  $('personList').replaceChildren(...people(state.records).map((p) => h('option', { value: p })));
+  $('entrySave').replaceChildren(icon('device-floppy'), row ? 'Save changes' : 'Save entry');
+  clearErrors();
+  syncFormType();
+  $('entryModal').addEventListener('shown.bs.modal', () => (row ? $('eDate') : $('eAmount')).focus(), { once: true });
+  modal('entryModal').show();
+}
+
+const readForm = () => ({
+  type: formType(), account: $('eAccount').value, newAccount: $('eNewAccount').value, from: $('eFrom').value, to: $('eTo').value,
+  date: $('eDate').value, amount: $('eAmount').value.trim(), person: $('ePerson').value, description: $('eDescription').value,
+  note: $('eNote').value, transferId: state.editing?.form.type === 'transfer' ? state.editing.form.transferId : '',
+});
+
+function showErrors(errors) {
+  clearErrors();
+  let first = null;
+  for (const [field, msg] of Object.entries(errors)) {
+    const input = $(FIELD_IDS[field]);
+    if (!input) continue;
+    input.classList.add('is-invalid');
+    document.querySelector(`#entryForm .invalid-feedback[data-for="${field}"]`).textContent = msg;
+    if (!first || (first.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_PRECEDING)) first = input;
+  }
+  first?.focus();
+}
+
+function changesTable(changes) {
+  return h('table', { class: 'table table-sm table-vcenter mb-0 mt-2' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Field'), h('th', {}, 'Before'), h('th', {}, 'After'))),
+    h('tbody', {}, changes.map((c) => h('tr', {},
+      h('td', {}, c.label), h('td', { class: 'text-secondary' }, show(c.label, c.from) || '—'), h('td', { class: 'fw-bold' }, show(c.label, c.to) || '—')))));
+}
+const show = (label, v) => (label === 'Date' ? fmtDate(v) : label === 'Amount' && v !== '' ? money.format(Number(v)) : v);
+
+async function submitEntry(e) {
+  e.preventDefault();
+  if (!$('entryModal').classList.contains('show')) return; // a stray Enter while the form is closing
+  const list = accounts(state.records);
+  const f = readForm();
+  const errors = validateEntry(f, list);
+  if (Object.keys(errors).length) { showErrors(errors); return; }
+  clearErrors();
+  const editing = state.editing;
+  const newRows = entryRecords(f, list, editing?.rows[0]?.extra ?? {});
+  newRows.forEach((r, i) => { if (editing?.rows[i]) r.id = editing.rows[i].id; }); // the grid updates the same rows in place
+  if (editing) {
+    const changes = entryChanges(editing.form, f, list);
+    if (!changes.length) { modal('entryModal').hide(); return; }
+    hideThen('entryModal', async () => {
+      const ok = await confirmModal({
+        title: editing.form.type === 'transfer' || f.type === 'transfer' ? 'Save changes to this transfer?' : 'Save changes to this entry?',
+        body: h('div', {}, editing.rows.length === 2 ? 'Both sides of the transfer are updated.' : '', changesTable(changes)),
+        ok: 'Save changes',
+      });
+      if (!ok) { modal('entryModal').show(); return; } // back to the form, as it was
+      apply(replaceEntry(state.records, editing.rows, newRows), f, newRows);
+    });
+    return;
+  }
+  modal('entryModal').hide();
+  apply([...state.records, ...newRows], f, newRows);
+}
+
+function apply(records, f, newRows) {
+  state.records = records;
+  state.editing = null;
+  if (f.type !== 'transfer') localStorage.setItem('amui.account', entryAccount(f, accounts(records)));
+  if (state.tab && !newRows.some((r) => r.account === state.tab)) state.tab = newRows[0].account;
+  render();
+  persist();
+}
+
+async function deleteEntry(row) {
+  const rows = entryRows(row, state.records);
+  const amount = (r) => money.format(typeof r.out === 'number' ? r.out : typeof r.in === 'number' ? r.in : 0);
+  const transfer = rows.length === 2;
+  const out = rows.find((r) => typeof r.out === 'number') ?? rows[0];
+  const body = transfer
+    ? h('div', {}, 'This deletes both sides of the transfer: ', h('strong', {}, `${out.account} → ${rows.find((r) => r !== out).account}`), `, ${amount(out)} on ${fmtDate(out.date)}.`)
+    : h('div', {}, h('strong', {}, row.description || '(no description)'), ` · ${row.account} · ${fmtDate(row.date)} · ${amount(row)}`);
+  const ok = await confirmModal({ title: transfer ? 'Delete this transfer?' : 'Delete this entry?', body, ok: transfer ? 'Delete both sides' : 'Delete', danger: true });
+  if (!ok) return;
+  state.records = removeEntry(state.records, row);
+  render();
+  persist();
 }
 
 // ---------- wiring ----------
 function init() {
-  initPWA(() => state.dirty || !!document.querySelector('#grid .tabulator-editing'));
-  if (!window.Tabulator) {
+  initPWA(() => state.dirty || modalOpen());
+  if (!window.agGrid || !window.tabler) {
     showError('Some app files failed to load. Reload the page; if you are offline, open it once while online first.');
     return;
   }
   setTheme(localStorage.getItem('amui.theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   buildGrid();
+  for (const el of document.querySelectorAll('[data-bs-toggle="tooltip"]')) tabler.Tooltip.getOrCreateInstance(el);
 
   $('themeBtn').addEventListener('click', () => setTheme(document.documentElement.getAttribute('data-bs-theme') === 'dark' ? 'light' : 'dark'));
   if (!fs.hasFS) $('fallbackBanner').hidden = false;
 
-  $('openFileBtn').addEventListener('click', guard(async () => {
+  const openFile = guard(async () => {
     if (fs.hasFS) { const handle = await fs.pickFile(); if (showStart()) await openHandle(handle); }
     else $('fileInput').click();
-  }));
+  });
+  const newFile = guard(async () => {
+    if (fs.hasFS && 'showSaveFilePicker' in window) {
+      const handle = await fs.saveAsNew('money.csv', TEMPLATE_CSV);
+      if (showStart()) await openHandle(handle);
+    } else if (showStart()) {
+      load(TEMPLATE_CSV, { kind: 'memory', name: 'money.csv' });
+    }
+  });
+  $('openFileBtn').addEventListener('click', openFile);
+  $('startOpenBtn').addEventListener('click', openFile);
+  $('newBtn').addEventListener('click', newFile);
+  $('startNewBtn').addEventListener('click', newFile);
   $('fileInput').addEventListener('change', guard(async (e) => {
     const f = e.target.files[0];
     if (!f || !showStart()) return;
@@ -370,14 +493,6 @@ function init() {
     const handle = await fs.createInFolder(state.dir, $('newFileName').value.trim(), TEMPLATE_CSV);
     await openHandle(handle, state.dir);
   }));
-  $('newBtn').addEventListener('click', guard(async () => {
-    if (fs.hasFS && 'showSaveFilePicker' in window) {
-      const handle = await fs.saveAsNew('money.csv', TEMPLATE_CSV);
-      if (showStart()) await openHandle(handle);
-    } else if (showStart()) {
-      load(TEMPLATE_CSV, { kind: 'memory', name: 'money.csv' });
-    }
-  }));
   $('sampleBtn').addEventListener('click', guard(async () => {
     const res = await fetch('sample.csv', { cache: 'no-store' });
     if (!res.ok) throw new Error('Could not load the sample file (it needs an internet connection).');
@@ -385,19 +500,26 @@ function init() {
   }));
   $('forgetBtn').addEventListener('click', guard(async () => { await fs.forget(); $('reconnectBtn').hidden = true; $('forgetBtn').hidden = true; }));
   $('downloadBtn').addEventListener('click', downloadCSV);
-  $('addBtn').addEventListener('click', addRow);
 
-  const applyFilters = () => grid.refreshFilter();
+  $('addBtn').addEventListener('click', () => openEntry());
+  $('entryForm').addEventListener('submit', submitEntry);
+  for (const r of document.querySelectorAll('#entryForm input[name="type"]')) r.addEventListener('change', () => { clearErrors(); syncFormType(); });
+  $('eAccount').addEventListener('change', () => { syncFormType(); if ($('eAccount').value === NEW_ACCOUNT) $('eNewAccount').focus(); });
+  $('entryForm').addEventListener('input', (e) => {
+    e.target.classList.remove('is-invalid');
+    if (e.target.id === 'eTo' || e.target.id === 'eFrom') { $('eTo').classList.remove('is-invalid'); $('eFrom').classList.remove('is-invalid'); }
+  });
+
+  const applyFilters = () => grid.onFilterChanged();
   for (const id of ['fFrom', 'fTo', 'fSearch', 'fPerson']) $(id).addEventListener('input', applyFilters);
   $('filters').addEventListener('submit', (e) => e.preventDefault());
   $('filters').addEventListener('reset', () => setTimeout(applyFilters));
 
-  window.addEventListener('resize', () => { if (!document.querySelector('#grid .tabulator-editing')) { fitGrid(); grid.redraw(); } });
   document.addEventListener('keydown', (e) => {
-    if (e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || $('ledger').hidden) return;
-    if (e.target.closest('input, select, textarea, [contenteditable], .tabulator-editing')) return;
+    if (e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || $('ledger').hidden || modalOpen()) return;
+    if (e.target.closest('input, select, textarea, [contenteditable]')) return;
     e.preventDefault();
-    addRow();
+    openEntry();
   });
 
   initReconnect();

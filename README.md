@@ -1,27 +1,45 @@
 # Hisaab: account management UI
 
-A desktop web app for keeping track of money in and money out, using a CSV file you keep as the database.
-Open your CSV and you get your totals and an Excel-like grid. Every row you add, edit or delete is written
-straight back to that file. The app works offline after the first visit and can be installed in Chrome or Edge.
+A desktop web app for tracking money in and out across your accounts, using a CSV file you keep as the database.
+Open your CSV to see totals per account and a sortable, filterable table of entries. Every entry you add, edit
+or delete is written straight back to that file. The app works offline after the first visit and can be installed
+in Chrome or Edge.
 
 **Live app:** https://divyansh5959.github.io/account-management-ui/
 
-It is built for Chrome and Edge on Windows, and also works in Chrome on macOS. It uses [Tabler](https://tabler.io)
-for the page and [Tabulator](https://tabulator.info) for the grid, and has no build step.
+It is built for Chrome and Edge on Windows, and also works in Chrome on macOS. It uses stock
+[Tabler](https://tabler.io) components for the page (navbar, tabs, cards, modals, forms) and
+[AG Grid Community](https://www.ag-grid.com) with its default Quartz theme for the table. There is **no custom
+CSS**: the look comes from the two libraries' defaults. There is no build step.
 
 ## The screen
 
-- **Totals**: Total in, Total out and Balance (in − out), for the rows the filters show, plus "Showing N of M rows".
-- **Filters**, in one row: a date range (From and To), a search over description and note, a Person list, and Clear.
-- **Grid**: Date, Description, Person, In, Out and Note. Click a column header to sort.
-  Use **Add row** (or press **N**) to add a row, and the bin icon to delete one (it asks you to confirm first).
+- **Account tabs**: one tab per account, plus **All**. The totals, the filters and "Showing N of M entries" apply
+  to the selected tab. The All tab adds an Account column to the table.
+- **Totals**: Total in, Total out and Balance (in − out) for the rows the filters show.
+  In the **All** tab, transfers between your own accounts are left out, because they cancel out.
+  Each account's own tab includes its transfers.
+- **Filters**: a date range (From and To), a search over description and note, a Person list, and Clear.
+  Each column header also has AG Grid's built-in sort and filter.
+- **Table**: read-only. Edit an entry with its pencil button, or by double-clicking the row.
+  Delete it with the bin button.
 
-### Editing with the keyboard
+### Adding and editing entries
 
-Click a cell to edit it. **Enter** saves, **Esc** cancels, and **Tab** / **Shift+Tab** save and move to the next or
-previous cell. Press **N** anywhere outside a field to add a row dated today. If you press **Esc** on a new row
-before typing anything, the row is removed. Each change is written to the file straight away. The header shows
-**Saving…** and then **Saved**.
+**Add entry** (or press **N**) opens a form. Choose **Money in**, **Money out** or **Transfer**.
+
+- **Money in / Money out**: Account, Date, Amount and Person are required; Description and Note are optional.
+  The Account list has the existing accounts plus **+ New account…**. You can have up to 10 accounts, and the
+  form remembers the last account you used.
+- **Transfer**: From account, To account (which must be different), Date and Amount are required, and Note is
+  optional. A transfer is saved as **two rows** that share a `transfer_id`: money out of the From account, and
+  money in to the To account. Editing either row edits both, and deleting either row deletes both.
+- **Amounts** must be more than 0 and use numbers only, with at most 2 decimals (for example `1250` or
+  `1250.50`).
+- **Saving** is blocked until the form is valid. Each problem is shown under its field, and the cursor moves to
+  the first one. **Enter** saves and **Esc** closes the form.
+- **Editing** an entry, its date included, asks you to confirm and shows what changes (before → after).
+  Nothing is written until you confirm. **Deleting** an entry also asks first.
 
 ## Privacy
 
@@ -33,7 +51,8 @@ before typing anything, the row is removed. Each change is written to the file s
 - The service worker that makes the app work offline **never caches or intercepts CSV files**.
 - To reopen your file in one click, the browser keeps a *handle* to it in this site's IndexedDB on your computer.
   The handle is a pointer to the file, not a copy of your data. **Forget this file** on the start screen removes it.
-- The only other thing the app stores is your light or dark theme choice, in `localStorage`.
+- The only other things the app stores are your light or dark theme choice and the name of the account you last
+  used, in `localStorage`.
 - This repository ignores every `*.csv` except `sample.csv`, which holds made-up data only.
   Keep your real file outside the repository folder anyway.
 
@@ -56,25 +75,28 @@ Chrome or Edge address bar or browser menu. The installed app opens in its own w
 handle, and works offline in the same way.
 
 When a new version is published, the app downloads it in the background and shows
-**Update available: v1.0.0 → v1.0.1** with a **Reload** button. It never reloads by itself, so it never
+**Update available: v1.1.0 → v1.1.1** with a **Reload** button. It never reloads by itself, so it never
 interrupts an edit in progress.
 
 ## CSV format
 
 ```csv
-date,description,person,in,out,note
-2026-10-01,Salary,,85000,,October salary
-2026-10-06,Lent to Rohan,Rohan Mehta,,15000,For his bike repair
+account,date,description,person,in,out,note,transfer_id
+Personal,2026-10-01,Salary,Acme Labs,85000,,October salary,
+Personal,2026-10-10,Monthly saving,→ Savings,,20000,,t7k2m9q
+Savings,2026-10-10,Monthly saving,← Personal,20000,,,t7k2m9q
 ```
 
 | Column | Meaning |
 |---|---|
+| `account` | The account the row belongs to, such as Personal or Business. A file **without** this column (from v1.0.0) loads with every row in **Personal**, and the column is added the next time the file is saved. A blank cell also means Personal. |
 | `date` | Required. `YYYY-MM-DD`. Also reads `DD/MM/YYYY`, `DD-MM-YYYY`, `5-Jan-2026` and `Jan 5, 2026`. Ambiguous dates such as `03/04/2026` are read day first. Saved back as `YYYY-MM-DD`. |
-| `description` | What the money was for. |
-| `person` | Optional: who the money came from or went to. |
-| `in` | Money received. A positive number; `₹1,25,000.50` and `Rs. 300/-` are fine. Leave it blank if the row is money out. |
+| `description` | What the money was for. Transfers default to "Transfer". |
+| `person` | Who the money came from or went to. For a transfer it reads `→ <To account>` on the money-out row and `← <From account>` on the money-in row. |
+| `in` | Money received, as a positive number. `₹1,25,000.50` and `Rs. 300/-` are read fine. Leave it blank if the row is money out. |
 | `out` | Money paid out. Same format as `in`. |
 | `note` | Free text. Commas, quotes and line breaks are fine; they are quoted when the file is saved. |
+| `transfer_id` | Blank for normal rows. The two rows of a transfer share one short id, such as `t7k2m9q`. If only one row with an id is in the file (for example after a hand edit), it shows a warning badge and is treated as a normal entry. |
 
 A file needs a `date` column and at least one of `in` / `out`. Balance is the sum of `in` minus the sum of `out`.
 
@@ -90,6 +112,7 @@ A file needs a `date` column and at least one of `in` / `out`. Balance is the su
   - `Credit`, `Received` or `Deposit` for in
   - `Debit`, `Paid`, `Spent` or `Withdrawal` for out
   - `Notes`, `Memo` or `Remarks` for note
+  - `Acct`, `Wallet` or `Bank` for account, and `Transfer ID` for transfer_id
 - **One signed `amount` column** also works: positive amounts become `in`, and negative or `(bracketed)` amounts
   become `out`.
 - **Extra columns** are kept as they are and written back after the standard ones.
@@ -105,8 +128,8 @@ header row, and it won't overwrite a file that already exists. **New CSV** creat
 
 ## Releasing a new version
 
-1. Change `APP_VERSION` in [`js/version.js`](js/version.js), for example from `1.0.0` to `1.0.1`.
-   This is the only place the version is set; the service worker's cache name (`amui-v1.0.1`) comes from it.
+1. Change `APP_VERSION` in [`js/version.js`](js/version.js), for example from `1.1.0` to `1.1.1`.
+   This is the only place the version is set; the service worker's cache name (`amui-v1.1.1`) comes from it.
 2. If you added, removed or renamed app files, run `npm run precache` to refresh `precache.js`.
    (`npm test` fails if the list is out of date.)
 3. Commit and push to `main`. GitHub Pages publishes the change, and any open copies of the app show
@@ -133,17 +156,19 @@ Node's built-in test runner covers:
 
 - **CSV reading and writing:** quoting, header mapping, dates, amounts, BOM, CRLF and Windows-1252 input, and a
   read → write → read round trip on `sample.csv`.
-- **Totals and filters.**
+- **Totals and filters:** per-account totals, and the All tab leaving out transfers.
+- **Accounts:** the `account` column, the Personal default for v1.0.0 files, and the 10-account limit.
+- **The Add/Edit form's rules** (required fields, amounts) and **transfers:** creating, editing and deleting both rows together, and a transfer with one side missing.
 - **The service worker's precache list.**
 
 There are no dependencies to install. GitHub Actions runs the same tests on every push.
 
 ## Files
 
-- `index.html`: the page.
-- `js/app.js`: the interface (totals, filters, grid, saving).
+- `index.html`: the page, in stock Tabler markup.
+- `js/app.js`: the interface (tabs, totals, filters, the grid, the Add/Edit form, saving).
 - `js/csv.js`: CSV reading, column mapping and writing.
-- `js/ledger.js`: totals, filters and the list of people.
+- `js/ledger.js`: totals, filters, accounts, form validation and transfers.
 - `js/storage.js`: file access, the saved file handle, and the download fallback.
 - `js/pwa.js`, `sw.js`, `precache.js`, `manifest.webmanifest`, `icons/`: offline support, installing and updates.
 - `js/version.js`: the app version.
@@ -159,4 +184,4 @@ included in `vendor/`:
 |---|---|---|
 | @tabler/core | 1.8.2 | MIT |
 | @tabler/icons-webfont | 3.58.0 | MIT |
-| tabulator-tables | 6.7.1 | MIT |
+| ag-grid-community | 37.0.0 | MIT |

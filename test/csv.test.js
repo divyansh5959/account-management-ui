@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseCSV, readLedger, writeLedger, parseDate, parseAmount, mapHeaders, decodeBytes, BOM, COLUMNS } from '../js/csv.js';
+import { parseCSV, readLedger, writeLedger, parseDate, parseAmount, mapHeaders, decodeBytes, BOM, COLUMNS, DEFAULT_ACCOUNT } from '../js/csv.js';
 
 const strip = (records) => records.map(({ id, ...r }) => r); // ids are in-memory only
 
@@ -11,9 +11,9 @@ test('parseCSV handles quotes, escaped quotes, commas and newlines inside quotes
 });
 
 test('headers map case-insensitively, including common bank and Excel names; unknown columns are kept', () => {
-  const { map, extras } = mapHeaders(['DATE', 'Particulars', 'Name', 'Credit', 'Debit', 'Remarks', 'Account']);
+  const { map, extras } = mapHeaders(['DATE', 'Particulars', 'Name', 'Credit', 'Debit', 'Remarks', 'Branch']);
   assert.deepEqual(map.slice(0, 6), ['date', 'description', 'person', 'in', 'out', 'note']);
-  assert.deepEqual(extras, ['Account']);
+  assert.deepEqual(extras, ['Branch']);
 });
 
 test('parseDate reads ISO, day-first, month-first when forced, and month names', () => {
@@ -54,7 +54,7 @@ test('a single signed amount column splits into in and out', () => {
 test('round trip: write(read(sample.csv)) is stable and keeps every field', () => {
   const text = readFileSync(new URL('../sample.csv', import.meta.url), 'utf8');
   const first = readLedger(text);
-  assert.equal(first.records.length, 21);
+  assert.equal(first.records.length, 25);
   assert.equal(first.records.filter((r) => r.issues.length).length, 0);
   const out = writeLedger(first.records, first.extras);
   const second = readLedger(out);
@@ -63,7 +63,7 @@ test('round trip: write(read(sample.csv)) is stable and keeps every field', () =
 });
 
 test('round trip keeps tricky text, extra columns and unreadable values verbatim', () => {
-  const text = 'Date,Description,Person,In,Out,Note,Account\n' +
+  const text = 'Date,Description,Person,In,Out,Note,Branch\n' +
     '01/02/2026,"Lunch, team",Rao,,450,"said ""next week""\nmaybe",HDFC\n' +
     'someday,Odd row,,lots,,keep me,Cash\n';
   const { records, extras } = readLedger(text);
@@ -71,7 +71,7 @@ test('round trip keeps tricky text, extra columns and unreadable values verbatim
   assert.equal(records[1].issues.length, 2);
   const back = readLedger(writeLedger(records, extras)).records;
   assert.equal(back[0].note, 'said "next week"\nmaybe');
-  assert.equal(back[0].extra.Account, 'HDFC');
+  assert.equal(back[0].extra.Branch, 'HDFC');
   assert.equal(back[1].date, 'someday');
   assert.equal(back[1].in, 'lots');
 });
@@ -85,4 +85,24 @@ test('written CSV has the standard header, a UTF-8 BOM and CRLF only', () => {
 
 test('readLedger reports missing required columns', () => {
   assert.deepEqual(readLedger('person,note\nA,b\n').missing, ['date', 'in or out']);
+});
+
+test('account and transfer_id columns are read, and Account/Transfer ID headers map case-insensitively', () => {
+  const { records, missing } = readLedger('Account,Date,In,Out,Transfer ID\nBusiness,2026-01-01,500,,\n Savings ,2026-01-02,,20,tabc123\n');
+  assert.deepEqual(missing, []);
+  assert.deepEqual(records.map((r) => [r.account, r.transfer_id]), [['Business', ''], ['Savings', 'tabc123']]);
+});
+
+test('legacy v1.0.0 CSV without an account column loads as Personal and gains the column on save', () => {
+  const legacy = 'date,description,person,in,out,note\r\n2026-01-01,Salary,,500,,\r\n';
+  const { records, extras } = readLedger(legacy);
+  assert.equal(records[0].account, DEFAULT_ACCOUNT);
+  assert.equal(records[0].account, 'Personal');
+  const out = writeLedger(records, extras);
+  assert.ok(out.startsWith(BOM + 'account,date,description,person,in,out,note,transfer_id\r\n'));
+  assert.ok(out.includes('\r\nPersonal,2026-01-01,Salary,,500,,,\r\n'));
+});
+
+test('a blank account cell also defaults to Personal', () => {
+  assert.equal(readLedger('account,date,in\n,2026-01-01,5\n').records[0].account, 'Personal');
 });

@@ -14,6 +14,7 @@ self.PRECACHE = [
   "js/storage.js",
   "js/version.js",
   "manifest.webmanifest",
+  "vendor/ag-grid-community/ag-grid-community.min.js",
   "vendor/tabler-icons/fonts/tabler-icons.animals.woff2",
   "vendor/tabler-icons/fonts/tabler-icons.arrows-1.woff2",
   "vendor/tabler-icons/fonts/tabler-icons.arrows-2.woff2",
@@ -65,7 +66,5 @@ self.PRECACHE = [
   "vendor/tabler-icons/fonts/tabler-icons.zodiac.woff2",
   "vendor/tabler-icons/tabler-icons.min.css",
   "vendor/tabler/tabler.min.css",
-  "vendor/tabler/tabler.min.js",
-  "vendor/tabulator/tabulator.min.js",
-  "vendor/tabulator/tabulator_bootstrap5.min.css"
+  "vendor/tabler/tabler.min.js"
 ];

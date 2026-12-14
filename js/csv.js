@@ -1,13 +1,18 @@
 // CSV parsing, header mapping, row normalisation and serialisation.
 // Pure functions, no DOM: shared by the app and the Node tests.
 //
-// Schema: date,description,person,in,out,note
-//   in / out are plain positive amounts; usually one of them is empty.
+// Schema: account,date,description,person,in,out,note,transfer_id
+//   in / out are plain positive amounts; one of them is empty.
+//   account defaults to "Personal" when the column is missing or blank (files from v1.0.0).
+//   transfer_id is blank for normal rows; the two rows of a transfer between accounts share one value.
 
-export const COLUMNS = ['date', 'description', 'person', 'in', 'out', 'note'];
+export const COLUMNS = ['account', 'date', 'description', 'person', 'in', 'out', 'note', 'transfer_id'];
+export const DEFAULT_ACCOUNT = 'Personal';
 
 // Header names we recognise, matched case-insensitively with spaces, underscores, dashes and dots removed.
 const HEADER_ALIASES = {
+  account: ['account', 'acct', 'accountname', 'wallet', 'book', 'ledger', 'bank'],
+  transfer_id: ['transferid', 'transfer', 'xfer', 'xferid', 'transferref'],
   date: ['date', 'txndate', 'transactiondate', 'day', 'when', 'paymentdate', 'valuedate'],
   description: ['description', 'desc', 'details', 'particulars', 'narration', 'item', 'title', 'what', 'purpose'],
   person: ['person', 'name', 'party', 'counterparty', 'with', 'contact', 'whom', 'payee', 'payer', 'from', 'to'],
@@ -137,12 +142,14 @@ export function normalizeRecord(raw) {
   };
   return {
     id: raw.id || newId(),
+    account: String(raw.account ?? '').trim() || DEFAULT_ACCOUNT,
     date: date ?? String(raw.date ?? '').trim(),
     description: String(raw.description ?? ''),
     person: String(raw.person ?? '').trim(),
     in: amount(inText, 'in'),
     out: amount(outText, 'out'),
     note: String(raw.note ?? ''),
+    transfer_id: String(raw.transfer_id ?? '').trim(),
     extra: raw.extra ?? {},
     issues,
   };
@@ -187,7 +194,7 @@ export const BOM = '\uFEFF';
 export function writeLedger(records, extras = []) {
   const lines = [[...COLUMNS, ...extras].map(escapeField).join(',')];
   for (const r of records) {
-    const cells = [r.date, r.description, r.person, formatAmount(r.in), formatAmount(r.out), r.note,
+    const cells = [r.account, r.date, r.description, r.person, formatAmount(r.in), formatAmount(r.out), r.note, r.transfer_id,
       ...extras.map((e) => r.extra?.[e] ?? '')];
     lines.push(cells.map(escapeField).join(','));
   }
