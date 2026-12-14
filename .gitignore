@@ -1,0 +1,7 @@
+# Never commit real ledgers. Only the fake sample is tracked.
+*.csv
+!/sample.csv
+
+node_modules/
+.DS_Store
+*.log

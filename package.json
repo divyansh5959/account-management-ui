@@ -1,0 +1,9 @@
+{
+  "name": "account-management-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "precache": "node scripts/precache.mjs"
+  }
+}

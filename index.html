@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <!-- Everything is served from this site (vendor/ holds pinned library copies). connect-src 'self' means no script can send data anywhere else. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Hisaab: lending and cash ledger</title>
+  <meta name="description" content="Track money you lend, borrow, earn and spend in a CSV file you keep. Runs entirely in your browser.">
+  <meta name="theme-color" content="#182433">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+
+  <!-- Pinned: @tabler/core 1.8.2, @tabler/icons-webfont 3.58.0, tabulator-tables 6.7.1, apexcharts 4.7.0 (MIT). See vendor/README.md. -->
+  <link rel="stylesheet" href="vendor/tabler/tabler.min.css">
+  <link rel="stylesheet" href="vendor/tabler-icons/tabler-icons.min.css">
+  <link rel="stylesheet" href="vendor/tabulator/tabulator_bootstrap5.min.css">
+  <script src="js/version.js"></script>
+  <script defer src="vendor/tabler/tabler.min.js"></script>
+  <script defer src="vendor/tabulator/tabulator.min.js"></script>
+  <script defer src="vendor/apexcharts/apexcharts.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+  <style>
+    /* The only custom CSS: Tabulator sits inside a Tabler card, and unreadable rows get a tint. */
+    #grid { border: 0; font-size: .875rem; }
+    #grid .tabulator-row.row-invalid { background: var(--tblr-warning-lt); }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="navbar navbar-expand d-print-none sticky-top" data-bs-theme="dark">
+      <div class="container-xl">
+        <a class="navbar-brand pe-3" href="./"><i class="ti ti-notebook fs-2 me-2"></i>Hisaab</a>
+        <div class="navbar-nav flex-row me-auto align-items-center gap-2" id="fileStatus" hidden>
+          <span class="badge bg-blue-lt fs-5" id="fileName"></span>
+          <span class="text-secondary small" id="saveState" role="status" aria-live="polite"></span>
+        </div>
+        <div class="navbar-nav flex-row align-items-center gap-2 ms-auto">
+          <button type="button" class="btn btn-warning btn-sm" id="downloadBtn" hidden><i class="ti ti-download me-1"></i>Download updated CSV</button>
+          <button type="button" class="btn btn-sm" id="switchBtn" hidden><i class="ti ti-folder-open me-1"></i>Change file</button>
+          <select class="form-select form-select-sm w-auto" id="currency" aria-label="Currency">
+            <option value="INR">₹ INR</option>
+            <option value="USD">$ USD</option>
+            <option value="EUR">€ EUR</option>
+            <option value="GBP">£ GBP</option>
+            <option value="AED">AED</option>
+            <option value="SGD">SGD</option>
+          </select>
+          <button type="button" class="btn btn-sm btn-icon" id="themeBtn" aria-label="Switch between dark and light theme" title="Dark or light theme"><i class="ti ti-moon"></i></button>
+        </div>
+      </div>
+    </header>
+
+    <div class="alert alert-warning rounded-0 border-0 mb-0 py-2 small" id="fallbackBanner" hidden role="note">
+      <div class="container-xl"><i class="ti ti-alert-triangle me-1"></i>This browser can't save to your file. Open the page in Edge or Chrome to edit the CSV in place, or carry on here and use <strong>Download updated CSV</strong> to save.</div>
+    </div>
+
+    <div class="page-wrapper">
+      <!-- Start -->
+      <div class="page-body" id="start">
+        <div class="container-tight py-4">
+          <div class="card card-md">
+            <div class="card-body">
+              <div class="empty p-0">
+                <div class="empty-icon"><i class="ti ti-file-spreadsheet text-blue display-4"></i></div>
+                <p class="empty-title h1">Your lending and cash ledger, kept in your own CSV</p>
+                <p class="empty-subtitle text-secondary">Open the CSV you track money in. Every entry you add, edit or delete is written straight back to that file. Nothing is uploaded: this page runs entirely in your browser.</p>
+              </div>
+              <div class="mt-3" id="reconnect" hidden>
+                <button type="button" class="btn btn-primary w-100" id="reconnectBtn"></button>
+                <div class="text-center mt-1"><button type="button" class="btn btn-link btn-sm text-secondary" id="forgetBtn">Forget this file</button></div>
+              </div>
+              <div class="row g-2 mt-2">
+                <div class="col-6"><button type="button" class="btn btn-primary w-100" id="openFileBtn"><i class="ti ti-file-text me-2"></i>Open a CSV file</button></div>
+                <div class="col-6"><button type="button" class="btn w-100" id="openFolderBtn"><i class="ti ti-folder me-2"></i>Open a folder</button></div>
+                <div class="col-6"><button type="button" class="btn w-100" id="newBtn"><i class="ti ti-file-plus me-2"></i>Start a new ledger</button></div>
+                <div class="col-6"><button type="button" class="btn btn-ghost-primary w-100" id="sampleBtn"><i class="ti ti-flask me-2"></i>Try sample data</button></div>
+              </div>
+              <input type="file" id="fileInput" accept=".csv,text/csv" hidden>
+              <input type="file" id="folderInput" webkitdirectory hidden>
+              <div class="alert alert-danger mt-3 mb-0" id="startError" role="alert" hidden></div>
+            </div>
+            <div class="card-body border-top" id="folderPanel" hidden>
+              <h3 class="card-title" id="folderTitle">Choose a CSV</h3>
+              <div class="list-group list-group-flush mb-3" id="folderList"></div>
+              <form id="newFileForm">
+                <label class="form-label" for="newFileName">New CSV in this folder</label>
+                <div class="input-group">
+                  <input class="form-control" id="newFileName" value="ledger.csv" required pattern="[^/\\]+\.csv" title="A file name ending in .csv">
+                  <button type="submit" class="btn"><i class="ti ti-plus me-1"></i>Create from template</button>
+                </div>
+              </form>
+            </div>
+          </div>
+          <p class="text-center text-secondary small mt-3"><i class="ti ti-lock me-1"></i>Your data stays on this computer. <a href="https://github.com/divyansh5959/account-management-ui#privacy" target="_blank" rel="noopener">How privacy works</a></p>
+        </div>
+      </div>
+
+      <!-- Dashboard -->
+      <div class="page-body" id="dashboard" hidden>
+        <div class="container-xl">
+          <div class="alert alert-warning" id="attention" hidden role="status"></div>
+
+          <div class="row row-deck row-cards">
+            <div class="col-3">
+              <div class="card card-sm"><div class="card-body"><div class="row align-items-center">
+                <div class="col-auto"><span class="avatar avatar-md bg-primary text-white"><i class="ti ti-scale fs-2"></i></span></div>
+                <div class="col"><div class="subheader">Net balance</div><div class="h1 mb-0" id="netFigure"></div><div class="text-secondary small" id="netSentence"></div></div>
+              </div></div></div>
+            </div>
+            <div class="col-3">
+              <div class="card card-sm"><div class="card-body"><div class="row align-items-center">
+                <div class="col-auto"><span class="avatar avatar-md bg-blue-lt"><i class="ti ti-arrow-down-left fs-2"></i></span></div>
+                <div class="col"><div class="subheader">People owe you</div><div class="h1 mb-0 text-blue" id="owedToMe"></div><div class="text-secondary small" id="owedCount"></div></div>
+              </div></div></div>
+            </div>
+            <div class="col-3">
+              <div class="card card-sm"><div class="card-body"><div class="row align-items-center">
+                <div class="col-auto"><span class="avatar avatar-md bg-red-lt"><i class="ti ti-arrow-up-right fs-2"></i></span></div>
+                <div class="col"><div class="subheader">You owe</div><div class="h1 mb-0 text-red" id="iOwe"></div><div class="text-secondary small" id="oweCount"></div></div>
+              </div></div></div>
+            </div>
+            <div class="col-3">
+              <div class="card card-sm"><div class="card-body"><div class="row align-items-center">
+                <div class="col-auto"><span class="avatar avatar-md bg-green-lt"><i class="ti ti-cash fs-2"></i></span></div>
+                <div class="col"><div class="subheader">Last payment</div><div class="h3 mb-0" id="lastPayment"></div><div class="text-secondary small" id="lastPaymentWhen"></div></div>
+              </div></div></div>
+            </div>
+
+            <div class="col-4"><div class="card"><div class="card-body py-3">
+              <div class="subheader">In this month</div><div class="h2 mb-0" id="monthIn"></div>
+            </div></div></div>
+            <div class="col-4"><div class="card"><div class="card-body py-3">
+              <div class="subheader">Out this month</div><div class="h2 mb-0" id="monthOut"></div>
+            </div></div></div>
+            <div class="col-4"><div class="card"><div class="card-body py-3">
+              <div class="subheader">All-time cash flow (in minus out)</div><div class="h2 mb-0" id="cashFlow"></div>
+            </div></div></div>
+
+            <div class="col-8">
+              <div class="card">
+                <div class="card-header"><h3 class="card-title">Money in and out, last 12 months</h3></div>
+                <div class="card-body"><div id="chartMonthly"></div></div>
+              </div>
+            </div>
+            <div class="col-4">
+              <div class="card">
+                <div class="card-header"><h3 class="card-title">Who owes whom</h3></div>
+                <div class="card-body">
+                  <div id="chartPeople"></div>
+                  <div class="empty py-4" id="peopleChartEmpty" hidden><p class="empty-subtitle text-secondary">No open loans.</p></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="col-8">
+              <div class="card">
+                <div class="card-header"><h3 class="card-title">Balances over time</h3></div>
+                <div class="card-body"><div id="chartBalance"></div></div>
+              </div>
+            </div>
+            <div class="col-4">
+              <div class="card">
+                <div class="card-header"><h3 class="card-title">Recent entries</h3></div>
+                <div class="list-group list-group-flush" id="recentList"></div>
+              </div>
+            </div>
+
+            <div class="col-12">
+              <div class="card">
+                <div class="card-header">
+                  <h3 class="card-title">People</h3>
+                  <div class="card-actions"><label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" id="showSettled"><span class="form-check-label">Show settled</span></label></div>
+                </div>
+                <div class="table-responsive">
+                  <table class="table table-vcenter card-table table-hover" id="peopleTable">
+                    <thead><tr><th>Person</th><th>Balance</th><th class="text-end">Lent</th><th class="text-end">Borrowed</th><th class="text-end">Got back</th><th class="text-end">Paid back</th><th>Last payment</th><th class="w-1"></th></tr></thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+                <div class="card-body text-secondary" id="peopleEmpty" hidden></div>
+              </div>
+            </div>
+
+            <div class="col-12" id="transactions">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title">Entries</h3>
+                    <p class="card-subtitle" id="txSummary" role="status"></p>
+                  </div>
+                  <div class="card-actions btn-list">
+                    <span class="text-secondary small align-self-center me-2">Click a cell to edit. <kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels, <kbd>Tab</kbd> moves to the next cell, <kbd>N</kbd> adds an entry.</span>
+                    <button type="button" class="btn" id="clearFilters"><i class="ti ti-filter-off me-1"></i>Clear filters</button>
+                    <button type="button" class="btn btn-primary" id="addBtn" aria-keyshortcuts="N" title="Shortcut: N"><i class="ti ti-plus me-1"></i>Add entry</button>
+                  </div>
+                </div>
+                <div id="grid"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="footer footer-transparent d-print-none">
+        <div class="container-xl text-secondary small">
+          <div class="row">
+            <div class="col">
+              <i class="ti ti-shield-lock me-1"></i>Your ledger stays on this computer. No server, no analytics, and the page sends your data nowhere.
+              <a href="https://github.com/divyansh5959/account-management-ui#csv-format" target="_blank" rel="noopener">CSV format</a>
+            </div>
+            <div class="col-auto"><span id="offlineState"></span> Version <span id="appVersion"></span></div>
+          </div>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Update prompt (shown when a new version has downloaded and is waiting) -->
+  <div class="toast-container position-fixed bottom-0 end-0 p-3">
+    <div class="toast" id="updateToast" role="status" aria-live="polite">
+      <div class="toast-header">
+        <i class="ti ti-refresh me-2 text-blue"></i><strong class="me-auto">Update available</strong>
+        <button type="button" class="btn-close" id="updateLater" aria-label="Later"></button>
+      </div>
+      <div class="toast-body">
+        <p class="mb-2" id="updateText"></p>
+        <button type="button" class="btn btn-primary btn-sm" id="updateReload"><i class="ti ti-reload me-1"></i>Reload</button>
+        <button type="button" class="btn btn-sm" id="updateLater2">Later</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
