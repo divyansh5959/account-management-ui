@@ -168,3 +168,18 @@ test('editing a normal entry: the date is editable and the change list shows old
   assert.deepEqual(entryChanges(form, edited), [{ label: 'Date', from: '2026-10-02', to: '2026-10-03' }]);
   assert.deepEqual(entryChanges(form, form), []);
 });
+
+test('a row with both In and Out opens as its net and the confirm shows the change; nothing is dropped silently', () => {
+  const row = normalizeRecord({ account: 'Personal', date: '2026-05-01', description: 'Shared bill', person: 'Neha', in: '500', out: '200.50' });
+  const form = entryForm(row, [row]);
+  assert.deepEqual([form.type, form.amount, form.mixed], ['in', '299.5', { in: 500, out: 200.5 }]);
+  // saving the form untouched is still a change, and the confirm names it
+  assert.deepEqual(entryChanges(form, { ...form }), [{ label: 'In / Out', from: 'In 500 and Out 200.5', to: 'Money in 299.5' }]);
+  const [saved] = entryRecords(form, ['Personal']);
+  assert.deepEqual([saved.in, saved.out], [299.5, null]);
+  const neg = entryForm(normalizeRecord({ date: '2026-05-01', person: 'x', in: '100', out: '250' }), []);
+  assert.deepEqual([neg.type, neg.amount], ['out', '150']);
+  // a net of zero cannot be saved as an entry: the amount check says so
+  const zero = entryForm(normalizeRecord({ date: '2026-05-01', person: 'x', in: '100', out: '100' }), []);
+  assert.ok(validateEntry(zero, ['Personal']).amount);
+});

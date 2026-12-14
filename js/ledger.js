@@ -143,8 +143,9 @@ const amountText = (n) => (typeof n === 'number' ? String(n) : String(n ?? ''));
 
 /**
  * The form for editing a row's entry. A complete transfer opens as a transfer; an orphaned side opens as a
- * normal entry (saving it that way clears its transfer_id).
- * shortcut: a hand-edited row with both In and Out filled opens with In only; split such rows by hand.
+ * normal entry (saving it that way clears its transfer_id). A hand-edited row with both In and Out filled opens
+ * as its net (In − Out) and carries `mixed: { in, out }` so the form can say so and the confirm can show it;
+ * nothing is dropped without the user seeing it.
  */
 export function entryForm(row, records) {
   const rows = entryRows(row, records);
@@ -153,10 +154,15 @@ export function entryForm(row, records) {
     return { type: 'transfer', from: out.account, to: inn.account, date: out.date, description: out.description,
       amount: amountText(out.out), note: out.note, transferId: out.transfer_id, account: '', person: '', newAccount: '' };
   }
+  const base = { account: row.account, newAccount: '', date: row.date, description: row.description, person: row.person,
+    note: row.note, from: '', to: '', transferId: '' };
+  if (num(row.in) > 0 && num(row.out) > 0) {
+    const net = round2(row.in - row.out);
+    return { ...base, type: net >= 0 ? 'in' : 'out', amount: String(Math.abs(net)), mixed: { in: row.in, out: row.out } };
+  }
   const isIn = typeof row.in === 'number' && row.in > 0;
-  return { type: isIn ? 'in' : (typeof row.out === 'number' && row.out > 0 ? 'out' : (row.in ? 'in' : 'out')),
-    account: row.account, newAccount: '', date: row.date, description: row.description, person: row.person,
-    amount: amountText(isIn ? row.in : (row.out ?? row.in)), note: row.note, from: '', to: '', transferId: '' };
+  return { ...base, type: isIn ? 'in' : (typeof row.out === 'number' && row.out > 0 ? 'out' : (row.in ? 'in' : 'out')),
+    amount: amountText(isIn ? row.in : (row.out ?? row.in)) };
 }
 
 /** Replace an entry's rows with new ones, in the place the first old row was. Returns a new array. */
@@ -185,7 +191,13 @@ export function entryChanges(before, after, existingAccounts = []) {
     if ((k === 'from' || k === 'to') && f.type !== 'transfer') return '';
     return String(f[k] ?? '').trim();
   };
-  return Object.keys(LABELS)
+  const changes = Object.keys(LABELS)
+    .filter((k) => !(before.mixed && (k === 'type' || k === 'amount')))
     .map((k) => ({ label: LABELS[k], from: show(before, k), to: show(after, k) }))
     .filter((c) => c.from !== c.to);
+  if (before.mixed) { // a row with both In and Out is always rewritten, so the confirm always shows it
+    const to = after.type === 'transfer' ? `Transfer ${show(after, 'amount')}` : `${TYPE_NAMES[after.type]} ${show(after, 'amount')}`;
+    changes.unshift({ label: 'In / Out', from: `In ${before.mixed.in} and Out ${before.mixed.out}`, to });
+  }
+  return changes;
 }

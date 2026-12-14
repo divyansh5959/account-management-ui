@@ -360,6 +360,14 @@ function openEntry(row = null) {
   $('eNote').value = f?.note ?? '';
   $('personList').replaceChildren(...people(state.records).map((p) => h('option', { value: p })));
   $('entrySave').replaceChildren(icon('device-floppy'), row ? 'Save changes' : 'Save entry');
+  // A hand-edited row with both In and Out: say plainly what saving will do (the form holds the net).
+  $('mixedAlert').hidden = !f?.mixed;
+  if (f?.mixed) {
+    const net = f.mixed.in - f.mixed.out;
+    $('mixedText').textContent = `This row has both In (${money.format(f.mixed.in)}) and Out (${money.format(f.mixed.out)}). ` + (net
+      ? `Saving will keep the net, ${money.format(Math.abs(net))}, as Money ${net > 0 ? 'in' : 'out'}.`
+      : 'They cancel out to ₹0.00, which can\'t be saved as an entry: change the amount, or delete the row.');
+  }
   clearErrors();
   syncFormType();
   $('entryModal').addEventListener('shown.bs.modal', () => (row ? $('eDate') : $('eAmount')).focus(), { once: true });
@@ -391,7 +399,8 @@ function changesTable(changes) {
     h('tbody', {}, changes.map((c) => h('tr', {},
       h('td', {}, c.label), h('td', { class: 'text-secondary' }, show(c.label, c.from) || '—'), h('td', { class: 'fw-bold' }, show(c.label, c.to) || '—')))));
 }
-const show = (label, v) => (label === 'Date' ? fmtDate(v) : label === 'Amount' && v !== '' ? money.format(Number(v)) : v);
+const show = (label, v) => (label === 'Date' ? fmtDate(v) : label === 'Amount' && v !== '' ? money.format(Number(v))
+  : label === 'In / Out' ? v.replace(/\d+(\.\d+)?/g, (n) => money.format(Number(n))) : v);
 
 async function submitEntry(e) {
   e.preventDefault();
