@@ -407,7 +407,7 @@ test('start: Open folder is the only way in; no Open CSV / New CSV / download / 
 test('a folder with Money.CSV (other case) and other CSVs opens that file and ignores the rest', async () => {
   const { ctx, page } = await open({ 'Money.CSV': SAMPLE, 'other.csv': 'account,date,in\r\nX,2026-01-01,1\r\n' });
   await openFolder(page);
-  assert.match(await page.textContent('#rowCount'), /of 25 entries/);
+  assert.match(await page.textContent('#rowCount'), /of 28 entries/);
   await addEntry(page, { desc: 'Case' });
   const names = await page.evaluate(() => window.__list(''));
   assert.ok(names.includes('Money.CSV') && !names.includes('money.csv'), 'writes go to the file that is there');
@@ -431,7 +431,7 @@ test('no money.csv: the modal offers Check again, Create new and Choose another 
   await page.click('#missingCheck');
   await page.waitForSelector('#ledger:not([hidden])');
   await idle(page);
-  assert.match(await page.textContent('#rowCount'), /of 25 entries/);
+  assert.match(await page.textContent('#rowCount'), /of 28 entries/);
   await ctx.close();
 });
 
@@ -441,11 +441,42 @@ test('no money.csv: Create new writes the header with BOM and CRLF, then opens i
   await page.waitForSelector('#missingModal.show');
   await page.click('#missingCreate');
   await page.waitForSelector('#ledger:not([hidden])');
+  // first run: set up the first account
+  await page.waitForSelector('#accountModal.show');
+  assert.equal(await read(page), '﻿account,date,description,person,in,out,note,transfer_id,kind\r\n');
+  assert.equal(await page.textContent('#accountTitle'), 'Set up your first account');
+  assert.equal(await page.inputValue('#aName'), 'Personal');
+  assert.equal(await page.inputValue('#aAmount'), '0');
+  await page.waitForTimeout(300);
+  await shot(page, 'v1.4.0-first-run.png');
+  await page.fill('#aAmount', '2500');
+  await page.click('#accountSave');
   await idle(page);
-  assert.equal(await read(page), '﻿account,date,description,person,in,out,note,transfer_id\r\n');
-  assert.match(await page.textContent('#rowCount'), /Showing 0 of 0/);
+  await saved(page);
+  const today = await page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+  assert.equal(await read(page), `﻿account,date,description,person,in,out,note,transfer_id,kind\r\nPersonal,${today},Opening balance,,2500,,,,opening\r\n`);
+  assert.equal(await page.isHidden('#noAccountsAlert'), true);
+  assert.equal(await page.isEnabled('#addBtn'), true);
   await addEntry(page, { desc: 'First entry' });
   assert.ok((await read(page)).includes('First entry'));
+  await ctx.close();
+});
+
+test('first run: Cancel leaves a hint, and Add entry is disabled with "Add an account first"', async () => {
+  const { ctx, page } = await open({ 'money.csv': '﻿account,date,description,person,in,out,note,transfer_id\r\n' }); // an empty money.csv
+  await openFolder(page);
+  await page.waitForSelector('#accountModal.show');
+  await page.click('#accountForm .btn-close');
+  await idle(page);
+  assert.equal(await page.isVisible('#noAccountsAlert'), true);
+  assert.equal(await page.isDisabled('#addBtn'), true);
+  assert.equal(await page.getAttribute('#addWrap', 'data-bs-original-title') ?? await page.getAttribute('#addWrap', 'title'), 'Add an account first');
+  await page.keyboard.press('n');
+  await page.waitForTimeout(300);
+  assert.equal(await page.isHidden('#entryModal'), true, 'N does nothing either');
+  await page.click('#noAccountsAdd');
+  await page.waitForSelector('#accountModal.show');
+  assert.equal(await page.textContent('#accountTitle'), 'Add account');
   await ctx.close();
 });
 
@@ -531,9 +562,9 @@ test('the Add/Edit modal has a quiet type cue in stock Tabler classes', async ()
   await page.click('#entryForm .btn-close');
   await idle(page);
   // Edit opens with the row's type: a money-out row
-  await page.fill('#fSearch', 'Rent');
+  await page.fill('#fSearch', 'Flat rent');
   await page.waitForTimeout(200);
-  await page.dblclick('#grid .ag-row >> nth=0');
+  await page.dblclick('#grid .ag-row:has-text("Mr. Kulkarni") >> nth=0');
   await page.waitForSelector('#entryModal.show');
   assert.equal((await cue()).status, 'modal-status bg-danger');
   await ctx.close();
@@ -574,4 +605,167 @@ test('a failed write keeps the change; opening another folder asks first; Try ag
   assert.equal(await page.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; }), false);
   assert.deepEqual(page.errors, []);
   await ctx.close();
+});
+
+const today = (page) => page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+
+test('start screen: the How to use card, only there', async () => {
+  const { ctx, page } = await open();
+  await page.waitForSelector('#howTo');
+  assert.equal(await page.textContent('#howTo .card-title'), 'How to use');
+  const steps = await page.$$eval('#howTo ol li', (els) => els.map((e) => e.textContent));
+  assert.deepEqual(steps, [
+    'Make one folder on your computer (for example Documents\\Hisaab) and open it here.',
+    'No money.csv in it? The app will make one for you. All your entries are saved in this file only.',
+    'Before every save, a copy goes in the "backups" folder. The last 20 copies are kept.',
+    'Make separate accounts — like Personal, Shop 1, Shop 2.',
+    'Add Money in or Money out in any account, or use Transfer to move money from one account to another.',
+    'Nothing goes on the internet. Your data stays on your computer.',
+  ]);
+  const [a, b] = await page.$$eval('#start .card', (els) => els.map((e) => e.getBoundingClientRect().width));
+  assert.equal(a, b, 'same width as the start card');
+  await shot(page, 'v1.4.0-start.png');
+  await openFolder(page);
+  assert.equal(await page.isHidden('#howTo'), true);
+  await ctx.close();
+});
+
+test('Accounts: add Shop 1 with money owed; the list shows openings and balances', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await shot(page, 'v1.4.0-main.png');
+  assert.match(await page.getAttribute('#accountsBtn', 'class'), /btn-outline/);
+  await page.click('#accountsBtn');
+  await page.waitForSelector('#accountsModal.show');
+  assert.deepEqual(await page.$$eval('#accountsList tr', (els) => els.map((e) => e.dataset.account)), ['Personal', 'Savings', 'Business']);
+  assert.match(await page.textContent('#accountsList tr[data-account="Business"]'), /Owe ₹5,000\.00 \(30 Sept? 2026\).*₹9,701\.00.*Edit opening balance/);
+  await page.waitForTimeout(300);
+  await shot(page, 'v1.4.0-accounts.png');
+  await page.click('#addAccountBtn');
+  await page.waitForSelector('#accountModal.show');
+  assert.equal(await page.textContent('#accountTitle'), 'Add account');
+  assert.equal(await page.inputValue('#aDate'), await today(page));
+  await page.click('#accountSave'); // no name
+  assert.match(await page.textContent('#accountForm .invalid-feedback[data-for="name"]'), /Enter a name/);
+  await page.fill('#aName', ' business ');
+  await page.click('#accountSave');
+  assert.match(await page.textContent('#accountForm .invalid-feedback[data-for="name"]'), /already an account called "Business"/);
+  await page.fill('#aName', '  Shop 1 ');
+  await page.click('#aAmount');
+  await page.keyboard.type('1x5.0.05');
+  assert.equal(await page.inputValue('#aAmount'), '15.00', 'the opening amount takes digits and one dot only');
+  await page.fill('#aAmount', '1500');
+  await page.click('#accountForm label[for="sideOwe"]');
+  await page.fill('#aDate', '2026-11-01');
+  await page.waitForTimeout(250);
+  await shot(page, 'v1.4.0-add-account.png');
+  await page.click('#accountSave');
+  await idle(page);
+  await saved(page);
+  assert.ok((await read(page)).includes('\r\nShop 1,2026-11-01,Opening balance,,,1500,,,opening\r\n'));
+  assert.equal(await page.textContent('#accountTabs .nav-link.active'), 'Shop 11');
+  assert.equal(await page.textContent('#balance'), '-₹1,500.00');
+  assert.equal(await page.textContent('#totalOut'), '₹0.00', 'Total out leaves the opening out');
+  assert.equal(await page.textContent('#openingNote'), 'includes opening -₹1,500.00');
+  await ctx.close();
+});
+
+test('the Add entry and Transfer selects list existing accounts only, with no "New account" option', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await page.click('#addBtn');
+  await page.waitForSelector('#entryModal.show');
+  const opts = (sel) => page.$$eval(`${sel} option`, (els) => els.map((e) => e.textContent));
+  assert.deepEqual(await opts('#eAccount'), ['Personal', 'Savings', 'Business']);
+  await page.click('#entryForm label[for="typeTransfer"]');
+  assert.deepEqual(await opts('#eFrom'), ['Personal', 'Savings', 'Business']);
+  assert.deepEqual(await opts('#eTo'), ['Personal', 'Savings', 'Business']);
+  assert.doesNotMatch(await page.textContent('#entryModal'), /New account/);
+  assert.equal(await page.locator('#eNewAccount').count(), 0);
+  await ctx.close();
+});
+
+test('a legacy file: Set opening balance adds the kind column and an Opening row; Balance includes it, Total in does not; undo', async () => {
+  const legacy = 'account,date,description,person,in,out,note,transfer_id\r\nPersonal,2026-01-05,Salary,Acme,500,,,\r\nPersonal,2026-01-06,Tea,Ravi,,200,,\r\n';
+  const { ctx, page } = await open({ 'money.csv': legacy });
+  await openFolder(page);
+  await idle(page);
+  assert.equal(await page.isHidden('#accountModal'), true, 'not a first run');
+  assert.equal(await page.textContent('#balance'), '₹300.00');
+  assert.equal(await page.isHidden('#openingNote'), true);
+  await page.click('#accountsBtn');
+  await page.waitForSelector('#accountsModal.show');
+  assert.match(await page.textContent('#accountsList tr[data-account="Personal"]'), /Not set.*Set opening balance/);
+  await page.click('#accountsList tr[data-account="Personal"] button');
+  await page.waitForSelector('#accountModal.show');
+  assert.equal(await page.textContent('#accountTitle'), 'Set opening balance: Personal');
+  assert.equal(await page.isHidden('#aNameRow'), true);
+  await page.fill('#aAmount', '2000');
+  await page.fill('#aDate', '2026-01-01');
+  await page.click('#accountSave');
+  const body = await confirm(page, /Save the opening balance of Personal\?[\s\S]*Money I have 2000/);
+  assert.ok(body);
+  await saved(page);
+  const text = await read(page);
+  assert.ok(text.startsWith('﻿account,date,description,person,in,out,note,transfer_id,kind\r\n'));
+  assert.ok(text.includes('\r\nPersonal,2026-01-01,Opening balance,,2000,,,,opening\r\n'));
+  assert.equal(await page.textContent('#totalIn'), '₹500.00');
+  assert.equal(await page.textContent('#balance'), '₹2,300.00');
+  assert.equal(await page.textContent('#openingNote'), 'includes opening ₹2,000.00');
+  // the grid: an Opening badge, no delete; its pencil opens the opening form
+  const openingRowSel = '#grid .ag-row:has(.badge:text-is("Opening"))';
+  await page.waitForSelector(openingRowSel);
+  assert.equal(await page.locator(`${openingRowSel} [aria-label="Delete entry"]`).count(), 0);
+  await page.click(`${openingRowSel} [aria-label="Edit opening balance"]`);
+  await page.waitForSelector('#accountModal.show');
+  assert.equal(await page.textContent('#accountTitle'), 'Edit opening balance: Personal');
+  assert.equal(await page.inputValue('#aAmount'), '2000');
+  await page.fill('#aAmount', '3000');
+  await page.click('#accountSave');
+  await confirm(page, /Money I have 2000[\s\S]*Money I have 3000/);
+  await saved(page);
+  assert.ok((await read(page)).includes(',Opening balance,,3000,,,,opening\r\n'));
+  // undo the opening change
+  await undoIt(page, 'button', /Undo the opening balance change for "Personal"\?/);
+  assert.ok((await read(page)).includes(',Opening balance,,2000,,,,opening\r\n'));
+  assert.equal(await page.textContent('#balance'), '₹2,300.00');
+  // and the setting of it
+  await undoIt(page, 'keyboard', /Undo the opening balance change for "Personal"\?/);
+  assert.ok(!(await read(page)).includes('opening\r\n'));
+  assert.equal(await page.textContent('#balance'), '₹300.00');
+  assert.deepEqual(page.errors, []);
+  await ctx.close();
+});
+
+test('undo of adding an account removes it; 10 accounts is the most', async () => {
+  const ten = ['account,date,description,person,in,out,note,transfer_id,kind',
+    ...Array.from({ length: 10 }, (_, i) => `Acc ${i + 1},2026-01-01,Opening balance,,,,,,opening`)].join('\r\n') + '\r\n';
+  const { ctx, page } = await open({ 'money.csv': ten });
+  await openFolder(page);
+  await page.click('#accountsBtn');
+  await page.waitForSelector('#accountsModal.show');
+  await page.click('#addAccountBtn');
+  await page.waitForSelector('#accountModal.show');
+  assert.equal(await page.isVisible('#accountLimitAlert'), true);
+  assert.match(await page.textContent('#accountLimitAlert'), /already have 10 accounts/);
+  assert.equal(await page.isDisabled('#accountSave'), true);
+  await page.click('#accountForm .btn-close');
+  await idle(page);
+  await ctx.close();
+
+  const two = await open();
+  await openFolder(two.page);
+  await two.page.click('#accountsBtn');
+  await two.page.waitForSelector('#accountsModal.show');
+  await two.page.click('#addAccountBtn');
+  await two.page.waitForSelector('#accountModal.show');
+  await two.page.fill('#aName', 'Shop 2');
+  await two.page.click('#accountSave');
+  await idle(two.page);
+  await saved(two.page);
+  assert.ok((await read(two.page)).includes('\r\nShop 2,'));
+  await undoIt(two.page, 'button', /Undo adding the account "Shop 2"\?/);
+  assert.ok(!(await read(two.page)).includes('Shop 2'));
+  assert.equal(await two.page.locator('#accountTabs [data-account="Shop 2"]').count(), 0);
+  await two.ctx.close();
 });

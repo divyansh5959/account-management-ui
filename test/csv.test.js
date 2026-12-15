@@ -54,7 +54,7 @@ test('a single signed amount column splits into in and out', () => {
 test('round trip: write(read(sample.csv)) is stable and keeps every field', () => {
   const text = readFileSync(new URL('../sample.csv', import.meta.url), 'utf8');
   const first = readLedger(text);
-  assert.equal(first.records.length, 25);
+  assert.equal(first.records.length, 28);
   assert.equal(first.records.filter((r) => r.issues.length).length, 0);
   const out = writeLedger(first.records, first.extras);
   const second = readLedger(out);
@@ -99,8 +99,30 @@ test('legacy v1.0.0 CSV without an account column loads as Personal and gains th
   assert.equal(records[0].account, DEFAULT_ACCOUNT);
   assert.equal(records[0].account, 'Personal');
   const out = writeLedger(records, extras);
-  assert.ok(out.startsWith(BOM + 'account,date,description,person,in,out,note,transfer_id\r\n'));
-  assert.ok(out.includes('\r\nPersonal,2026-01-01,Salary,,500,,,\r\n'));
+  assert.ok(out.startsWith(BOM + 'account,date,description,person,in,out,note,transfer_id,kind\r\n'));
+  assert.ok(out.includes('\r\nPersonal,2026-01-01,Salary,,500,,,,\r\n'));
+});
+
+test('a v1.3 file without the kind column loads with every kind blank, and gains the column on save', () => {
+  const v13 = 'account,date,description,person,in,out,note,transfer_id\r\nShop 1,2026-01-01,Sale,Ravi,500,,,\r\n';
+  const { records, extras } = readLedger(v13);
+  assert.equal(records[0].kind, '');
+  assert.deepEqual(extras, []);
+  const out = writeLedger(records, extras);
+  assert.ok(out.startsWith(BOM + 'account,date,description,person,in,out,note,transfer_id,kind\r\n'));
+  assert.ok(out.includes('\r\nShop 1,2026-01-01,Sale,Ravi,500,,,,\r\n'));
+});
+
+test('opening rows: kind=opening is read and written back, a 0 opening keeps In and Out empty', () => {
+  const text = BOM + 'account,date,description,person,in,out,note,transfer_id,kind\r\n'
+    + 'Personal,2026-01-01,Opening balance,,5000,,,,opening\r\n'
+    + 'Shop 1,2026-01-01,Opening balance,,,1200.50,,,opening\r\n'
+    + 'Shop 2,2026-01-01,Opening balance,,,,,,opening\r\n';
+  const { records } = readLedger(text);
+  assert.deepEqual(records.map((r) => [r.account, r.in, r.out, r.kind]),
+    [['Personal', 5000, null, 'opening'], ['Shop 1', null, 1200.5, 'opening'], ['Shop 2', null, null, 'opening']]);
+  assert.equal(writeLedger(records), text);
+  assert.equal(readLedger('account,date,in,Kind\n,2026-01-01,5,OPENING\n').records[0].kind, 'OPENING');
 });
 
 test('a blank account cell also defaults to Personal', () => {

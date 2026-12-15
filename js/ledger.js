@@ -1,5 +1,5 @@
 // Totals, filters, accounts, entry validation and transfers. Pure functions, no DOM: shared by the app and the tests.
-import { normalizeRecord, DEFAULT_ACCOUNT } from './csv.js';
+import { normalizeRecord } from './csv.js';
 
 export const MAX_ACCOUNTS = 10;
 
@@ -28,12 +28,19 @@ export function pairedTransfers(records) {
 /** A transfer row whose other side is missing (or the pair is malformed), e.g. after a hand edit. */
 export const isOrphanTransfer = (r, paired) => !!r.transfer_id && !paired.has(r.transfer_id);
 
+/** An account's opening balance row (kind=opening). */
+export const isOpening = (r) => String(r.kind ?? '').trim().toLowerCase() === 'opening';
+
 /**
- * Totals for the rows shown in a tab. In the All tab, complete transfers are left out: money moved between
- * your own accounts is not money in or out. An orphaned side still counts, because it does not net to zero.
+ * Totals for the rows shown in a tab: { totalIn, totalOut, opening, balance }.
+ * Total in and Total out leave out opening rows, and in the All tab also complete transfers: money moved between
+ * your own accounts is not money in or out (an orphaned side still counts, because it does not net to zero).
+ * Balance = opening + in − out, where opening is what the opening rows hold (In is money you have, Out money you owe).
  */
 export function tabTotals(rows, { all = false, paired = new Set() } = {}) {
-  return totals(all ? rows.filter((r) => !(r.transfer_id && paired.has(r.transfer_id))) : rows);
+  const opening = totals(rows.filter(isOpening)).balance;
+  const moves = totals(rows.filter((r) => !isOpening(r) && !(all && r.transfer_id && paired.has(r.transfer_id))));
+  return { totalIn: moves.totalIn, totalOut: moves.totalOut, opening, balance: round2(opening + moves.balance) };
 }
 
 /**
@@ -60,17 +67,64 @@ function distinct(records, field) {
 /** Distinct person names, sorted. Transfer rows ("→ Savings") are not people. */
 export const people = (records) => distinct(records.filter((r) => !r.transfer_id), 'person').sort((a, b) => a.localeCompare(b));
 
-/** Account names in the order they first appear in the file; "Personal" when there are none. */
-export function accounts(records) {
-  const list = distinct(records, 'account');
-  return list.length ? list : [DEFAULT_ACCOUNT];
+/** Account names in the order they first appear in the file, opening rows included. Empty for an empty file. */
+export const accounts = (records) => distinct(records, 'account');
+
+// ---------- accounts and opening balances ----------
+// An opening form is { name?, amount, side: 'have' | 'owe', date }. amount '' means 0.
+
+/** The opening row of an account, or null. If a hand edit left several, the first one is the account's opening. */
+export const openingRow = (records, account) => records.find((r) => isOpening(r) && same(r.account, account)) ?? null;
+
+/** Field name -> message for an opening balance form; with `existingAccounts`, the name of a new account is checked too. */
+export function validateOpening(f, existingAccounts = null) {
+  const e = {};
+  if (existingAccounts) {
+    const name = String(f.name ?? '').trim();
+    if (!name) e.name = 'Enter a name for the account.';
+    else if (name.length > 40) e.name = 'Keep the name under 40 characters.';
+    else if (existingAccounts.some((a) => same(a, name))) e.name = `There is already an account called "${existingAccounts.find((a) => same(a, name))}".`;
+    else if (existingAccounts.length >= MAX_ACCOUNTS) e.name = `You already have ${MAX_ACCOUNTS} accounts, the most this app allows.`;
+  }
+  const amount = String(f.amount ?? '').trim();
+  if (amount && !AMOUNT_RE.test(amount)) e.amount = 'Use numbers only, with at most 2 decimals (for example 5000 or 5000.50).';
+  if (f.side !== 'have' && f.side !== 'owe') e.side = 'Choose Money I have or Money I owe.';
+  if (!String(f.date ?? '').trim()) e.date = 'Enter a date.';
+  else if (!ISO_RE.test(f.date)) e.date = 'Enter a valid date.';
+  return e;
+}
+
+/** The opening row for a valid form. A 0 opening keeps both In and Out empty, so the account stays in the file. */
+export function openingRecord(account, f, extra = {}) {
+  const amount = Number(String(f.amount ?? '').trim() || 0) > 0 ? String(f.amount).trim() : '';
+  return normalizeRecord({ account: String(account).trim(), date: f.date, description: 'Opening balance', person: '',
+    in: f.side === 'have' ? amount : '', out: f.side === 'owe' ? amount : '', note: '', transfer_id: '', kind: 'opening', extra: { ...extra } });
+}
+
+/** The opening form for an existing opening row (or for none: 0, as money you have). */
+export function openingForm(row, today = '') {
+  if (!row) return { amount: '', side: 'have', date: today };
+  const owe = num(row.out) > 0 && !(num(row.in) > 0);
+  return { amount: amountText(owe ? row.out : num(row.in) > 0 ? row.in : ''), side: owe ? 'owe' : 'have', date: row.date };
+}
+
+const openingText = (f) => {
+  const n = Number(String(f.amount ?? '').trim() || 0);
+  return n > 0 ? `${f.side === 'owe' ? 'Money I owe' : 'Money I have'} ${String(n)}` : '0';
+};
+
+/** What changed between two opening forms, as [{ label, from, to }] for the confirm dialog. */
+export function openingChanges(before, after) {
+  return [
+    { label: 'Opening balance', from: openingText(before), to: openingText(after) },
+    { label: 'Opening date', from: before.date ?? '', to: after.date ?? '' },
+  ].filter((c) => c.from !== c.to);
 }
 
 // ---------- entries: what the Add / Edit form works with ----------
-// A form is { type: 'in' | 'out' | 'transfer', account, newAccount, date, description, person, amount, note,
-//             from, to, transferId }. account '__new' means "+ New account…" with the name in newAccount.
+// A form is { type: 'in' | 'out' | 'transfer', account, date, description, person, amount, note, from, to, transferId }.
+// Accounts are made in the Accounts window, so the form only picks existing ones.
 
-export const NEW_ACCOUNT = '__new';
 const AMOUNT_RE = /^\d+(\.\d{1,2})?$/;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -91,22 +145,16 @@ export function validateEntry(f, existingAccounts = []) {
     else if (!e.from && same(f.from, f.to)) e.to = 'Choose a different account from "From".';
   } else {
     if (f.type !== 'in' && f.type !== 'out') e.type = 'Choose Money in or Money out.';
-    if (f.account === NEW_ACCOUNT) {
-      const name = String(f.newAccount ?? '').trim();
-      if (!name) e.newAccount = 'Enter a name for the new account.';
-      else if (name.length > 40) e.newAccount = 'Keep the name under 40 characters.';
-      else if (!existingAccounts.some((a) => same(a, name)) && existingAccounts.length >= MAX_ACCOUNTS) {
-        e.newAccount = `You can have up to ${MAX_ACCOUNTS} accounts. Use an existing account.`;
-      }
-    } else if (blank(f.account)) e.account = 'Choose an account.';
+    if (blank(f.account)) e.account = 'Choose an account.';
+    else if (existingAccounts.length && !existingAccounts.some((a) => same(a, f.account))) e.account = 'Choose one of your accounts.';
     if (blank(f.person)) e.person = 'Enter who the money came from or went to.';
   }
   return e;
 }
 
-/** The account a normal entry goes to, using the existing spelling when the "new" name already exists. */
+/** The account a normal entry goes to, in the spelling the file already uses. */
 export function entryAccount(f, existingAccounts = []) {
-  const name = String(f.account === NEW_ACCOUNT ? f.newAccount : f.account).trim();
+  const name = String(f.account ?? '').trim();
   return existingAccounts.find((a) => same(a, name)) ?? name;
 }
 
@@ -152,9 +200,9 @@ export function entryForm(row, records) {
   if (rows.length === 2) {
     const out = rows.find((r) => num(r.out) > 0), inn = rows.find((r) => r !== out);
     return { type: 'transfer', from: out.account, to: inn.account, date: out.date, description: out.description,
-      amount: amountText(out.out), note: out.note, transferId: out.transfer_id, account: '', person: '', newAccount: '' };
+      amount: amountText(out.out), note: out.note, transferId: out.transfer_id, account: '', person: '' };
   }
-  const base = { account: row.account, newAccount: '', date: row.date, description: row.description, person: row.person,
+  const base = { account: row.account, date: row.date, description: row.description, person: row.person,
     note: row.note, from: '', to: '', transferId: '' };
   if (num(row.in) > 0 && num(row.out) > 0) {
     const net = round2(row.in - row.out);

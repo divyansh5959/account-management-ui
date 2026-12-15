@@ -12,6 +12,17 @@ It needs **Google Chrome or Microsoft Edge on a computer** (built for Windows; C
 [AG Grid Community](https://www.ag-grid.com) with its default Quartz theme for the table. There is **no custom
 CSS**: the look comes from the two libraries' defaults. There is no build step.
 
+## How to use
+
+The start screen shows the same six steps in a **How to use** card under the Open folder card:
+
+1. Make one folder on your computer (for example `Documents\Hisaab`) and open it here.
+2. No `money.csv` in it? The app will make one for you. All your entries are saved in this file only.
+3. Before every save, a copy goes in the `backups` folder. The last 20 copies are kept.
+4. Make separate accounts — like Personal, Shop 1, Shop 2.
+5. Add Money in or Money out in any account, or use Transfer to move money from one account to another.
+6. Nothing goes on the internet. Your data stays on your computer.
+
 ## Getting started
 
 1. Make a folder for your accounts, for example `Documents\Hisaab`. Keep it outside any synced or shared folder
@@ -24,6 +35,10 @@ CSS**: the look comes from the two libraries' defaults. There is no build step.
      backup), copy it into the folder first, then press this.
    - **Create new money.csv**: writes an empty one with just the header row, then opens it.
    - **Choose another folder**.
+5. **First run.** When the file has no rows (just made, or an empty `money.csv`), the **Set up your first account**
+   form opens, with the name **Personal** and an opening balance of 0 filled in. Change them if you like and press
+   **Add account**. If you cancel, a hint says to add an account first, and **Add entry** stays turned off (its
+   tooltip says **Add an account first**) until you do.
 
 To bring an existing file from somewhere else, copy it into the folder and rename it to `money.csv` before you
 open the folder. The header shows the folder name and `money.csv`.
@@ -41,13 +56,32 @@ computer** and Open folder is turned off: they can't write to a file on your com
 
 - **Account tabs**: one tab per account, plus **All**. The totals, the filters and "Showing N of M entries" apply
   to the selected tab. The All tab adds an Account column to the table.
-- **Totals**: Total in, Total out and Balance (in − out) for the rows the filters show.
+- **Totals**: Total in, Total out and **Balance (opening + in − out)** for the rows the filters show.
+  Opening balances are not counted in Total in or Total out; they only add to (or, for money you owe, take from)
+  the Balance, and the Balance card shows **includes opening ₹X** when they are not zero.
   In the **All** tab, transfers between your own accounts are left out, because they cancel out.
   Each account's own tab includes its transfers.
 - **Filters**: a date range (From and To), a search over description and note, a Person list, and Clear.
   Each column header also has AG Grid's built-in sort and filter.
 - **Table**: read-only. Edit an entry with its pencil button, or by double-clicking the row.
-  Delete it with the bin button.
+  Delete it with the bin button. An account's opening balance row shows an **Opening** badge; its pencil opens the
+  opening balance form, and it has no bin button (set it to 0 instead).
+
+### Accounts and opening balances
+
+**Accounts** (next to Backups) lists every account with its opening balance and date, and its current balance.
+
+- **Add account** asks for a name, an opening balance and an opening date (today by default). The name is required,
+  at most 40 characters, and must not match an existing account (letter case doesn't matter). You can have up to
+  10 accounts; at 10, the form says so and won't add another.
+- **Opening balance** is what the account had, or owed, when you started using the app. Choose **Money I have** or
+  **Money I owe**. Leave it at 0 if the account starts empty. It must be 0 or more, with at most 2 decimals.
+- **Set opening balance** (or **Edit opening balance** if it has one) changes it later, in the same form without
+  the name. Saving shows what changes (before → after) and asks you to confirm.
+- Each account has at most one opening balance row. Adding an account and changing an opening balance are saved
+  like any other change, with a backup first, and **Undo** can revert them.
+
+New accounts are made here only: the Account lists in the entry and Transfer forms just pick an existing one.
 
 ### Adding and editing entries
 
@@ -56,8 +90,8 @@ cue shows which: green for in, red for out, blue for a transfer, on the selected
 top of the form, the icon by the title, and the Save button. Editing an entry shows its own type the same way.
 
 - **Money in / Money out**: Account, Date, Amount and Person are required; Description and Note are optional.
-  The Account list has the existing accounts plus **+ New account…**. You can have up to 10 accounts, and the
-  form remembers the last account you used.
+  The Account list has your existing accounts (add new ones in **Accounts**), and the form remembers the last
+  account you used.
 - **Transfer**: From account, To account (which must be different), Date and Amount are required, and Note is
   optional. A transfer is saved as **two rows** that share a `transfer_id`: money out of the From account, and
   money in to the To account. Editing either row edits both, and deleting either row deletes both.
@@ -73,7 +107,7 @@ top of the form, the icon by the title, and the Save button. Editing an entry sh
 
 ### Undo
 
-**Undo** (or **Ctrl+Z**) reverts the last add, edit, delete or transfer you made since opening the file. A transfer is
+**Undo** (or **Ctrl+Z**) reverts the last add, edit, delete, transfer, new account or opening balance change you made since opening the file. A transfer is
 undone as one change, both rows together. It first shows what will be reverted and asks you to confirm, and then
 saves the same way any change is saved, with a backup first. The last 20 changes can be undone, one at a
 time. The list is kept in memory only: it is cleared when you open a folder again, restore a backup or reload the page.
@@ -133,10 +167,12 @@ interrupts an edit in progress.
 ## CSV format
 
 ```csv
-account,date,description,person,in,out,note,transfer_id
-Personal,2026-10-01,Salary,Acme Labs,85000,,October salary,
-Personal,2026-10-10,Monthly saving,→ Savings,,20000,,t7k2m9q
-Savings,2026-10-10,Monthly saving,← Personal,20000,,,t7k2m9q
+account,date,description,person,in,out,note,transfer_id,kind
+Personal,2026-09-30,Opening balance,,10000,,,,opening
+Savings,2026-09-30,Opening balance,,,,,,opening
+Personal,2026-10-01,Salary,Acme Labs,85000,,October salary,,
+Personal,2026-10-10,Monthly saving,→ Savings,,20000,,t7k2m9q,
+Savings,2026-10-10,Monthly saving,← Personal,20000,,,t7k2m9q,
 ```
 
 | Column | Meaning |
@@ -149,8 +185,11 @@ Savings,2026-10-10,Monthly saving,← Personal,20000,,,t7k2m9q
 | `out` | Money paid out. Same format as `in`. |
 | `note` | Free text. Commas, quotes and line breaks are fine; they are quoted when the file is saved. |
 | `transfer_id` | Blank for normal rows. The two rows of a transfer share one short id, such as `t7k2m9q`. If only one row with an id is in the file (for example after a hand edit), it shows a warning badge and is treated as a normal entry. |
+| `kind` | Blank for normal rows. `opening` marks an account's opening balance row: description `Opening balance`, no person, the amount in `in` (money you have) or `out` (money you owe), or both blank for 0. A file **without** this column (v1.3 and earlier) loads fine, and the column is added the next time the file is saved. |
 
-A file needs a `date` column and at least one of `in` / `out`. Balance is the sum of `in` minus the sum of `out`.
+A file needs a `date` column and at least one of `in` / `out`. The accounts are all the distinct `account` values,
+opening rows included. Balance is the opening balance plus the sum of `in` minus the sum of `out`; Total in and
+Total out leave opening rows out.
 
 ### Excel and other spreadsheets
 
@@ -204,7 +243,10 @@ Node's built-in test runner covers:
 - **CSV reading and writing:** quoting, header mapping, dates, amounts, BOM, CRLF and Windows-1252 input, and a
   read → write → read round trip on `sample.csv`.
 - **Totals and filters:** per-account totals, and the All tab leaving out transfers.
-- **Accounts:** the `account` column, the Personal default for v1.0.0 files, and the 10-account limit.
+- **Accounts:** the `account` column, the Personal default for v1.0.0 files, an empty file having no accounts,
+  and the 10-account limit.
+- **Opening balances:** the `kind` column (and v1.3 files without it), opening rows in the totals and balance,
+  the Add account and opening balance rules (unique names, amounts, dates), and the before → after list.
 - **The Add/Edit form's rules** (required fields, amounts) and **transfers:** creating, editing and deleting both rows together, and a transfer with one side missing.
 - **The service worker's precache list.**
 - **The Amount field:** what typing keeps, and which pastes are cleaned or refused.
@@ -215,7 +257,7 @@ Node's built-in test runner covers:
 There are no dependencies to install. GitHub Actions runs the same tests on every push.
 
 `npm run e2e` drives the app in headless Chromium (opening a folder with or without `money.csv`, Check again,
-Create new, backups before saves, rotation, restore, a failed backup, undo, the Amount field, the type cue, the
+Create new and first-run setup, the How to use card, Accounts, opening balances, backups before saves, rotation, restore, a failed backup, undo, the Amount field, the type cue, the
 unsupported-browser alert, Reconnect, offline use and the update prompt). `E2E_URL=<url>` runs it against a deployed
 copy instead. The file and folder pickers are simulated.
 It needs `playwright-core` and a Chromium, which this repo doesn't install:
@@ -227,10 +269,10 @@ PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core CHROME=/path/to/chrome npm
 ## Files
 
 - `index.html`: the page, in stock Tabler markup.
-- `js/app.js`: the interface (opening the folder, tabs, totals, filters, the grid, the Add/Edit form, saving, backups, undo).
+- `js/app.js`: the interface (opening the folder, tabs, totals, filters, the grid, the Add/Edit form, Accounts and opening balances, saving, backups, undo).
 - `js/amount.js`: what the Amount field accepts.
 - `js/csv.js`: CSV reading, column mapping and writing.
-- `js/ledger.js`: totals, filters, accounts, form validation and transfers.
+- `js/ledger.js`: totals, filters, accounts, opening balances, form validation and transfers.
 - `js/storage.js`: folder and file access, the saved folder handle, and backups.
 - `js/backups.js`: backup names and which backups to keep.
 - `js/undo.js`: the undo list.

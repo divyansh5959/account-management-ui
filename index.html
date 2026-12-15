@@ -51,7 +51,8 @@
             <div class="col-auto ms-auto d-flex gap-2">
               <button type="button" class="btn" id="undoBtn" aria-keyshortcuts="Control+Z" title="Undo the last change (Ctrl+Z)" disabled><i class="ti ti-arrow-back-up icon"></i>Undo</button>
               <button type="button" class="btn" id="backupsBtn" title="Backups of money.csv, in the backups folder"><i class="ti ti-history icon"></i>Backups</button>
-              <button type="button" class="btn btn-primary" id="addBtn" aria-keyshortcuts="N" title="Add an entry (N)"><i class="ti ti-plus icon"></i>Add entry</button>
+              <button type="button" class="btn btn-outline-secondary" id="accountsBtn" title="Your accounts and their opening balances"><i class="ti ti-building-bank icon"></i>Accounts</button>
+              <span class="d-inline-block" id="addWrap" tabindex="-1"><button type="button" class="btn btn-primary" id="addBtn" aria-keyshortcuts="N" title="Add an entry (N)"><i class="ti ti-plus icon"></i>Add entry</button></span>
             </div>
           </div>
         </div>
@@ -87,11 +88,29 @@
                   <div class="alert alert-danger mt-3 mb-0" id="startError" role="alert" hidden></div>
                 </div>
               </div>
+              <div class="card mt-3" id="howTo">
+                <div class="card-body">
+                  <h3 class="card-title">How to use</h3>
+                  <ol class="mb-0">
+                    <li>Make one folder on your computer (for example Documents\Hisaab) and open it here.</li>
+                    <li>No money.csv in it? The app will make one for you. All your entries are saved in this file only.</li>
+                    <li>Before every save, a copy goes in the "backups" folder. The last 20 copies are kept.</li>
+                    <li>Make separate accounts — like Personal, Shop 1, Shop 2.</li>
+                    <li>Add Money in or Money out in any account, or use Transfer to move money from one account to another.</li>
+                    <li>Nothing goes on the internet. Your data stays on your computer.</li>
+                  </ol>
+                </div>
+              </div>
             </div>
           </div>
 
           <!-- The ledger -->
           <div id="ledger" hidden>
+            <div class="alert alert-info" id="noAccountsAlert" role="status" hidden>
+              <div class="d-flex align-items-center"><div><i class="ti ti-info-circle icon alert-icon"></i></div>
+                <div>Add an account first, for example Personal or Shop 1. Then you can add entries.</div>
+                <div class="ms-auto"><button type="button" class="btn btn-primary btn-sm" id="noAccountsAdd"><i class="ti ti-plus icon"></i>Add account</button></div></div>
+            </div>
             <div class="alert alert-danger alert-dismissible" id="saveAlert" role="alert" hidden>
               <div class="d-flex"><div><i class="ti ti-alert-circle icon alert-icon"></i></div>
                 <div><h4 class="alert-title" id="saveAlertTitle">Not saved</h4><div class="text-secondary" id="saveAlertText"></div>
@@ -119,7 +138,8 @@
                   <div class="col-sm-4">
                     <div class="card card-sm"><div class="card-body"><div class="row align-items-center">
                       <div class="col-auto"><span class="bg-blue text-white avatar" id="balanceIcon"><i class="ti ti-scale icon"></i></span></div>
-                      <div class="col"><div class="text-secondary">Balance (in − out)</div><div class="h2 mb-0 text-primary" id="balance"></div></div>
+                      <div class="col"><div class="text-secondary">Balance (opening + in − out)</div><div class="h2 mb-0 text-primary" id="balance"></div>
+                        <div class="text-secondary small" id="openingNote" hidden></div></div>
                     </div></div></div>
                   </div>
                 </div>
@@ -193,12 +213,6 @@
               <label class="form-label required" for="eAccount">Account</label>
               <select class="form-select" id="eAccount" name="account"></select>
               <div class="invalid-feedback" data-for="account"></div>
-              <div class="form-hint" id="accountLimit" hidden></div>
-            </div>
-            <div class="mb-3" id="newAccountRow" hidden>
-              <label class="form-label required" for="eNewAccount">New account name</label>
-              <input class="form-control" id="eNewAccount" name="newAccount" maxlength="40" placeholder="For example Business or Savings">
-              <div class="invalid-feedback" data-for="newAccount"></div>
             </div>
           </div>
           <div class="row" id="transferFields" hidden>
@@ -265,6 +279,77 @@
           <button type="button" class="btn ms-auto" id="confirmOk"></button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Accounts and their opening balances -->
+  <div class="modal modal-blur fade" id="accountsModal" tabindex="-1" aria-labelledby="accountsTitle" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable" role="document">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="accountsTitle">Accounts</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="table-responsive">
+            <table class="table table-vcenter card-table">
+              <thead><tr><th>Account</th><th>Opening balance (date)</th><th class="text-end">Current balance</th><th class="w-1"></th></tr></thead>
+              <tbody id="accountsList"></tbody>
+            </table>
+          </div>
+          <div class="form-hint mt-2" id="accountsHint"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-link link-secondary" data-bs-dismiss="modal">Close</button>
+          <button type="button" class="btn btn-primary ms-auto" id="addAccountBtn"><i class="ti ti-plus icon"></i>Add account</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add an account, or set its opening balance -->
+  <div class="modal modal-blur fade" id="accountModal" tabindex="-1" aria-labelledby="accountTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+      <form class="modal-content" id="accountForm" novalidate>
+        <div class="modal-header">
+          <h5 class="modal-title" id="accountTitle">Add account</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="alert alert-warning" id="accountLimitAlert" role="alert" hidden></div>
+          <div class="mb-3" id="aNameRow">
+            <label class="form-label required" for="aName">Account name</label>
+            <input class="form-control" id="aName" maxlength="40" autocomplete="off" placeholder="For example Personal, Shop 1">
+            <div class="invalid-feedback" data-for="name"></div>
+          </div>
+          <div class="row">
+            <div class="col-6 mb-3">
+              <label class="form-label" for="aAmount">Opening balance</label>
+              <div class="input-group has-validation">
+                <span class="input-group-text">₹</span>
+                <input type="text" class="form-control" id="aAmount" inputmode="decimal" autocomplete="off" placeholder="0">
+                <div class="invalid-feedback" data-for="amount"></div>
+              </div>
+            </div>
+            <div class="col-6 mb-3">
+              <label class="form-label required" for="aDate">Opening date</label>
+              <input type="date" class="form-control" id="aDate">
+              <div class="invalid-feedback" data-for="date"></div>
+            </div>
+          </div>
+          <div class="btn-group w-100" role="group" aria-label="Opening balance is">
+            <input type="radio" class="btn-check" name="side" value="have" id="sideHave" autocomplete="off" checked>
+            <label class="btn btn-outline-success" for="sideHave"><i class="ti ti-wallet icon"></i>Money I have</label>
+            <input type="radio" class="btn-check" name="side" value="owe" id="sideOwe" autocomplete="off">
+            <label class="btn btn-outline-danger" for="sideOwe"><i class="ti ti-receipt icon"></i>Money I owe</label>
+          </div>
+          <div class="form-hint mt-2">Leave it at 0 if the account starts empty.</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-link link-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-primary ms-auto" id="accountSave"><i class="ti ti-device-floppy icon"></i>Save</button>
+        </div>
+      </form>
     </div>
   </div>
 

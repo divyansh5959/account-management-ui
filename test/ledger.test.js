@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { normalizeRecord, readLedger, writeLedger } from '../js/csv.js';
 import {
   totals, matches, people, accounts, tabTotals, pairedTransfers, isOrphanTransfer, validateEntry, entryRecords,
-  entryRows, entryForm, replaceEntry, removeEntry, entryChanges, MAX_ACCOUNTS, NEW_ACCOUNT,
+  entryRows, entryForm, replaceEntry, removeEntry, entryChanges, MAX_ACCOUNTS,
+  isOpening, openingRow, validateOpening, openingRecord, openingForm, openingChanges,
 } from '../js/ledger.js';
 
 const rec = (date, description, inAmt, outAmt, person = '', note = '', account = '') =>
@@ -20,7 +21,7 @@ const rows = [
 ];
 
 const sample = () => readLedger(readFileSync(new URL('../sample.csv', import.meta.url), 'utf8')).records;
-const valid = { type: 'out', account: 'Personal', newAccount: '', date: '2026-03-01', description: 'Tea', person: 'Ravi', amount: '120.50', note: '' };
+const valid = { type: 'out', account: 'Personal', date: '2026-03-01', description: 'Tea', person: 'Ravi', amount: '120.50', note: '' };
 const transferForm = { type: 'transfer', from: 'Personal', to: 'Savings', date: '2026-03-02', amount: '5000', note: 'March', description: '' };
 
 // ---------- totals and filters ----------
@@ -49,29 +50,85 @@ test('people lists distinct names, first spelling wins, and skips transfer rows'
 
 // ---------- accounts ----------
 
-test('accounts in order of first appearance; Personal when the file is empty', () => {
+test('accounts in order of first appearance, opening rows included; none for an empty file', () => {
   assert.deepEqual(accounts(sample()), ['Personal', 'Savings', 'Business']);
-  assert.deepEqual(accounts([]), ['Personal']);
+  assert.deepEqual(accounts([]), []);
+  assert.deepEqual(accounts([openingRecord('Shop 2', { amount: '', side: 'have', date: '2026-01-01' })]), ['Shop 2']);
 });
 
-test('per-account totals: the account filter picks one account, case-insensitively', () => {
+test('per-account totals: Total in / out leave out the opening; Balance includes it', () => {
   const recs = sample();
-  const forAcct = (a) => totals(recs.filter((r) => matches(r, { account: a })));
-  assert.deepEqual(forAcct('Personal'), { totalIn: 297675, totalOut: 117210, balance: 180465 });
-  assert.deepEqual(forAcct('business'), { totalIn: 42000, totalOut: 27299, balance: 14701 });
-  assert.deepEqual(forAcct('Savings'), { totalIn: 20312.45, totalOut: 0, balance: 20312.45 });
+  const forAcct = (a) => tabTotals(recs.filter((r) => matches(r, { account: a })));
+  // Personal opens with 10,000 I have; Business with 5,000 I owe; Savings with 0
+  assert.deepEqual(forAcct('Personal'), { totalIn: 297675, totalOut: 117210, opening: 10000, balance: 190465 });
+  assert.deepEqual(forAcct('business'), { totalIn: 42000, totalOut: 27299, opening: -5000, balance: 9701 });
+  assert.deepEqual(forAcct('Savings'), { totalIn: 20312.45, totalOut: 0, opening: 0, balance: 20312.45 });
 });
 
-test('All tab: complete transfers are left out of the totals; per-account tabs include them', () => {
+test('All tab: complete transfers and openings are left out of Total in / out; Balance adds every opening', () => {
   const recs = sample();
   const paired = pairedTransfers(recs);
   assert.deepEqual([...paired].sort(), ['t3x8b1z', 't7k2m9q']);
-  assert.deepEqual(tabTotals(recs, { all: true, paired }), { totalIn: 324987.45, totalOut: 109509, balance: 215478.45 });
+  assert.deepEqual(tabTotals(recs, { all: true, paired }), { totalIn: 324987.45, totalOut: 109509, opening: 5000, balance: 220478.45 });
   // the same as the per-account balances added up
-  const sum = accounts(recs).reduce((s, a) => s + totals(recs.filter((r) => matches(r, { account: a }))).balance, 0);
-  assert.equal(Math.round(sum * 100) / 100, 215478.45);
-  const savings = recs.filter((r) => matches(r, { account: 'Savings' }));
-  assert.deepEqual(tabTotals(savings, { all: false, paired }), totals(savings));
+  const sum = accounts(recs).reduce((s, a) => s + tabTotals(recs.filter((r) => matches(r, { account: a }))).balance, 0);
+  assert.equal(Math.round(sum * 100) / 100, 220478.45);
+});
+
+// ---------- opening balances ----------
+
+test('opening rows: one per account, In for money I have, Out for money I owe, both empty for 0', () => {
+  const have = openingRecord(' Shop 1 ', { amount: '2500.50', side: 'have', date: '2026-04-01' });
+  assert.deepEqual([have.account, have.description, have.person, have.in, have.out, have.kind], ['Shop 1', 'Opening balance', '', 2500.5, null, 'opening']);
+  const owe = openingRecord('Shop 2', { amount: '700', side: 'owe', date: '2026-04-01' });
+  assert.deepEqual([owe.in, owe.out], [null, 700]);
+  for (const amount of ['', '0', '0.00']) {
+    const zero = openingRecord('Shop 3', { amount, side: 'owe', date: '2026-04-01' });
+    assert.deepEqual([zero.in, zero.out], [null, null], amount);
+  }
+  assert.ok(isOpening(have) && isOpening({ kind: ' Opening ' }) && !isOpening({ kind: '' }) && !isOpening({}));
+  const recs = sample();
+  assert.equal(openingRow(recs, 'business').out, 5000);
+  assert.equal(openingRow(recs, 'Nope'), null);
+  assert.deepEqual(openingForm(openingRow(recs, 'Business')), { amount: '5000', side: 'owe', date: '2026-09-30' });
+  assert.deepEqual(openingForm(openingRow(recs, 'Savings')), { amount: '', side: 'have', date: '2026-09-30' });
+  assert.deepEqual(openingForm(null, '2026-12-15'), { amount: '', side: 'have', date: '2026-12-15' });
+});
+
+test('opening rows are not entries: not people, not in the totals, and an opening of 0 still keeps the account', () => {
+  const recs = [openingRecord('Shop 1', { amount: '', side: 'have', date: '2026-01-01' })];
+  assert.deepEqual(people(recs), []);
+  assert.deepEqual(tabTotals(recs), { totalIn: 0, totalOut: 0, opening: 0, balance: 0 });
+  assert.deepEqual(accounts(recs), ['Shop 1']);
+});
+
+test('opening validation: optional amount (0 allowed), at most 2 decimals, a side and a date', () => {
+  const ok = { amount: '', side: 'have', date: '2026-01-01' };
+  assert.deepEqual(validateOpening(ok), {});
+  for (const amount of ['0', '0.00', '5000', '5000.5', '5000.50']) assert.deepEqual(validateOpening({ ...ok, amount }), {}, amount);
+  for (const amount of ['-5', '1.234', '1e3', 'abc', '1,000']) assert.ok(validateOpening({ ...ok, amount }).amount, amount);
+  assert.ok(validateOpening({ ...ok, side: '' }).side);
+  assert.ok(validateOpening({ ...ok, date: '' }).date);
+});
+
+test('new account names: required, trimmed, unique ignoring case, and at most 10 accounts', () => {
+  const f = { name: 'Shop 1', amount: '', side: 'have', date: '2026-01-01' };
+  assert.deepEqual(validateOpening(f, ['Personal']), {});
+  assert.ok(validateOpening({ ...f, name: '   ' }, ['Personal']).name);
+  assert.match(validateOpening({ ...f, name: ' personal ' }, ['Personal']).name, /already an account called "Personal"/);
+  assert.ok(validateOpening({ ...f, name: 'x'.repeat(41) }, []).name);
+  const ten = Array.from({ length: MAX_ACCOUNTS }, (_, i) => `A${i}`);
+  assert.match(validateOpening(f, ten).name, /already have 10 accounts/);
+  assert.deepEqual(validateOpening(f, ten.slice(0, 9)), {});
+});
+
+test('opening changes for the confirm: amount and side, and the date', () => {
+  assert.deepEqual(openingChanges({ amount: '', side: 'have', date: '2026-01-01' }, { amount: '500', side: 'owe', date: '2026-02-01' }), [
+    { label: 'Opening balance', from: '0', to: 'Money I owe 500' },
+    { label: 'Opening date', from: '2026-01-01', to: '2026-02-01' },
+  ]);
+  assert.deepEqual(openingChanges({ amount: '500.0', side: 'have', date: 'd' }, { amount: '500', side: 'have', date: 'd' }), []);
+  assert.deepEqual(openingChanges({ amount: '0', side: 'have', date: 'd' }, { amount: '', side: 'owe', date: 'd' }), []);
 });
 
 test('an orphaned transfer side is flagged, still counts in All, and does not crash editing or deleting', () => {
@@ -101,12 +158,9 @@ test('validation: amounts are numbers only, at most 2 decimals, no negatives, mo
   for (const bad of ['-5', '0', '0.00', '1.234', '1,250', 'abc', '1e3', '₹100', '.']) assert.ok(amountError(bad), bad);
 });
 
-test('validation: at most 10 accounts; an existing name typed as new is fine', () => {
-  const ten = Array.from({ length: MAX_ACCOUNTS }, (_, i) => `A${i}`);
-  assert.match(validateEntry({ ...valid, account: NEW_ACCOUNT, newAccount: 'Eleventh' }, ten).newAccount, /up to 10 accounts/);
-  assert.deepEqual(validateEntry({ ...valid, account: NEW_ACCOUNT, newAccount: 'a3' }, ten), {});
-  assert.deepEqual(validateEntry({ ...valid, account: NEW_ACCOUNT, newAccount: 'Ninth' }, ten.slice(0, 9)), {});
-  assert.ok(validateEntry({ ...valid, account: NEW_ACCOUNT, newAccount: ' ' }, ['Personal']).newAccount);
+test('validation: an entry must use one of the existing accounts', () => {
+  assert.deepEqual(validateEntry({ ...valid, account: 'personal' }, ['Personal']), {});
+  assert.ok(validateEntry({ ...valid, account: 'Shop 9' }, ['Personal']).account);
 });
 
 test('validation: a transfer needs from, to (different), date and amount; person is not needed', () => {
@@ -118,7 +172,7 @@ test('validation: a transfer needs from, to (different), date and amount; person
 // ---------- entries and transfers ----------
 
 test('a normal entry becomes one row; In or Out from the type', () => {
-  const [r] = entryRecords({ ...valid, account: NEW_ACCOUNT, newAccount: ' personal ' }, ['Personal']);
+  const [r] = entryRecords({ ...valid, account: ' personal ' }, ['Personal']);
   assert.deepEqual([r.account, r.in, r.out, r.person, r.transfer_id], ['Personal', null, 120.5, 'Ravi', '']);
   assert.equal(entryRecords({ ...valid, type: 'in' })[0].in, 120.5);
 });
@@ -162,7 +216,7 @@ test('deleting either side of a transfer deletes both', () => {
 
 test('editing a normal entry: the date is editable and the change list shows old -> new', () => {
   const recs = sample();
-  const form = entryForm(recs[1], recs);
+  const form = entryForm(recs[4], recs);
   assert.deepEqual([form.type, form.account, form.amount, form.date], ['out', 'Personal', '22000', '2026-10-02']);
   const edited = { ...form, date: '2026-10-03', amount: '22000.00' };
   assert.deepEqual(entryChanges(form, edited), [{ label: 'Date', from: '2026-10-02', to: '2026-10-03' }]);

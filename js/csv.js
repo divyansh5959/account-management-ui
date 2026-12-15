@@ -1,18 +1,21 @@
 // CSV parsing, header mapping, row normalisation and serialisation.
 // Pure functions, no DOM: shared by the app and the Node tests.
 //
-// Schema: account,date,description,person,in,out,note,transfer_id
+// Schema: account,date,description,person,in,out,note,transfer_id,kind
 //   in / out are plain positive amounts; one of them is empty.
 //   account defaults to "Personal" when the column is missing or blank (files from v1.0.0).
 //   transfer_id is blank for normal rows; the two rows of a transfer between accounts share one value.
+//   kind is blank for normal rows and "opening" for an account's opening balance (In: money I have, Out: money I owe,
+//   both empty for 0). Files without the column (before v1.4.0) load fine; it is added on the next save.
 
-export const COLUMNS = ['account', 'date', 'description', 'person', 'in', 'out', 'note', 'transfer_id'];
+export const COLUMNS = ['account', 'date', 'description', 'person', 'in', 'out', 'note', 'transfer_id', 'kind'];
 export const DEFAULT_ACCOUNT = 'Personal';
 
 // Header names we recognise, matched case-insensitively with spaces, underscores, dashes and dots removed.
 const HEADER_ALIASES = {
   account: ['account', 'acct', 'accountname', 'wallet', 'book', 'ledger', 'bank'],
   transfer_id: ['transferid', 'transfer', 'xfer', 'xferid', 'transferref'],
+  kind: ['kind', 'rowkind'],
   date: ['date', 'txndate', 'transactiondate', 'day', 'when', 'paymentdate', 'valuedate'],
   description: ['description', 'desc', 'details', 'particulars', 'narration', 'item', 'title', 'what', 'purpose'],
   person: ['person', 'name', 'party', 'counterparty', 'with', 'contact', 'whom', 'payee', 'payer', 'from', 'to'],
@@ -150,6 +153,7 @@ export function normalizeRecord(raw) {
     out: amount(outText, 'out'),
     note: String(raw.note ?? ''),
     transfer_id: String(raw.transfer_id ?? '').trim(),
+    kind: String(raw.kind ?? '').trim(),
     extra: raw.extra ?? {},
     issues,
   };
@@ -194,7 +198,7 @@ export const BOM = '\uFEFF';
 export function writeLedger(records, extras = []) {
   const lines = [[...COLUMNS, ...extras].map(escapeField).join(',')];
   for (const r of records) {
-    const cells = [r.account, r.date, r.description, r.person, formatAmount(r.in), formatAmount(r.out), r.note, r.transfer_id,
+    const cells = [r.account, r.date, r.description, r.person, formatAmount(r.in), formatAmount(r.out), r.note, r.transfer_id, r.kind ?? '',
       ...extras.map((e) => r.extra?.[e] ?? '')];
     lines.push(cells.map(escapeField).join(','));
   }

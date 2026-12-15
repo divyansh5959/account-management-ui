@@ -4,7 +4,8 @@ import { readLedger, writeLedger, TEMPLATE_CSV } from './csv.js';
 import { guardAmount } from './amount.js';
 import {
   tabTotals, matches, people, accounts, pairedTransfers, isOrphanTransfer, validateEntry, entryRecords, entryRows,
-  entryForm, replaceEntry, removeEntry, entryChanges, entryAccount, MAX_ACCOUNTS, NEW_ACCOUNT,
+  entryForm, replaceEntry, removeEntry, entryChanges, entryAccount, MAX_ACCOUNTS,
+  isOpening, openingRow, validateOpening, openingRecord, openingForm, openingChanges,
 } from './ledger.js';
 import * as fs from './storage.js';
 import { KEEP_BACKUPS, BACKUP_DIR } from './backups.js';
@@ -119,6 +120,7 @@ async function openFolder(dir) {
   const { text, lastModified } = await fs.readHandle(handle);
   load(text, { handle, name: MONEY_CSV, lastModified, dir });
   await fs.remember({ kind: 'folder', handle: dir });
+  if (!state.records.length) openAccountForm({ kind: 'first' }); // a new or empty money.csv: set up the first account
 }
 
 const pickAndOpen = async () => { const dir = await fs.pickFolder(); if (showStart()) await openFolder(dir); };
@@ -299,6 +301,17 @@ function remember(before, after) {
 }
 
 function undoSummary(step) {
+  const opening = [...step.before, ...step.after].find(isOpening);
+  if (opening) {
+    const acct = opening.account;
+    const isNew = !step.before.length && !accounts(step.records).some((a) => a.toLowerCase() === acct.toLowerCase());
+    const before = openingForm(step.before[0] ?? null), after = openingForm(step.after[0] ?? null);
+    return {
+      title: isNew ? `Undo adding the account "${acct}"?` : `Undo the opening balance change for "${acct}"?`,
+      body: h('div', {}, isNew ? `The account ${acct} and its opening balance are removed from the file.`
+        : 'The opening balance goes back to how it was.', isNew ? '' : changesTable(openingChanges(after, before))),
+    };
+  }
   const what = step.transfer ? 'transfer' : 'entry';
   const title = { add: `Undo adding this ${what}?`, edit: `Undo the changes to this ${what}?`, delete: `Undo deleting this ${what}?` }[step.action];
   const list = (label, rows) => rows.length ? [h('div', { class: 'mt-2 fw-bold' }, label), h('ul', { class: 'mb-0' }, rows.map((r) => h('li', {}, rowLine(r))))] : [];
@@ -330,6 +343,7 @@ const amountCompare = (a, b) => (typeof a === 'number' ? a : -Infinity) - (typeo
 function descriptionCell(p) {
   const r = p.data;
   const out = h('div', { class: 'd-flex align-items-center gap-2 h-100' }, h('span', { class: 'text-truncate' }, r.description));
+  if (isOpening(r)) out.append(h('span', { class: 'badge bg-secondary-lt', title: `The opening balance of ${r.account}` }, 'Opening'));
   if (r.transfer_id) {
     out.append(isOrphanTransfer(r, paired)
       ? h('span', { class: 'badge bg-yellow-lt', title: `The other side of transfer ${r.transfer_id} is missing from the file.` }, icon('alert-triangle'), 'Transfer, one side only')
@@ -340,6 +354,10 @@ function descriptionCell(p) {
 }
 
 function actionsCell(p) {
+  if (isOpening(p.data)) { // edited through its opening balance form; to remove it, set it to 0
+    return h('div', { class: 'd-flex align-items-center gap-1 h-100' },
+      h('button', { type: 'button', class: 'btn btn-sm btn-icon btn-ghost-primary', 'aria-label': 'Edit opening balance', title: 'Edit opening balance', onclick: () => openOpening(p.data.account) }, icon('pencil')));
+  }
   return h('div', { class: 'd-flex align-items-center gap-1 h-100' },
     h('button', { type: 'button', class: 'btn btn-sm btn-icon btn-ghost-primary', 'aria-label': 'Edit entry', title: 'Edit', onclick: () => openEntry(p.data) }, icon('pencil')),
     h('button', { type: 'button', class: 'btn btn-sm btn-icon btn-ghost-danger', 'aria-label': 'Delete entry', title: 'Delete', onclick: () => deleteEntry(p.data) }, icon('trash')));
@@ -375,7 +393,7 @@ function buildGrid() {
     isExternalFilterPresent: () => true,
     doesExternalFilterPass: (node) => matches(node.data, filterValues()),
     onModelUpdated: showTotals,
-    onRowDoubleClicked: (e) => openEntry(e.data),
+    onRowDoubleClicked: (e) => (isOpening(e.data) ? openOpening(e.data.account) : openEntry(e.data)),
   });
 }
 
@@ -389,6 +407,8 @@ function showTotals() {
   $('balance').textContent = money.format(t.balance);
   $('balance').className = 'h2 mb-0 ' + (t.balance < 0 ? 'text-danger' : 'text-primary');
   $('balanceIcon').className = 'text-white avatar ' + (t.balance < 0 ? 'bg-red' : 'bg-blue');
+  $('openingNote').hidden = !t.opening;
+  $('openingNote').textContent = `includes opening ${money.format(t.opening)}`;
   const inTab = state.records.filter((r) => matches(r, { account: state.tab })).length;
   $('rowCount').textContent = `Showing ${rows.length} of ${inTab} ${inTab === 1 ? 'entry' : 'entries'}`;
 }
@@ -418,10 +438,17 @@ function render() {
   grid.setGridOption('rowData', state.records);
   grid.onFilterChanged();
   showTotals();
+  // No accounts yet: Add entry waits for one (a disabled button gets no hover, so the tooltip sits on its wrapper).
+  const none = !accounts(state.records).length;
+  $('addBtn').disabled = none;
+  $('noAccountsAlert').hidden = !none;
+  const tip = tabler.Tooltip.getInstance($('addWrap'));
+  if (none && !tip) { $('addWrap').title = 'Add an account first'; tabler.Tooltip.getOrCreateInstance($('addWrap')); }
+  if (!none && tip) { tip.dispose(); $('addWrap').removeAttribute('title'); }
 }
 
 // ---------- add / edit form ----------
-const FIELD_IDS = { account: 'eAccount', newAccount: 'eNewAccount', from: 'eFrom', to: 'eTo', date: 'eDate', amount: 'eAmount', person: 'ePerson' };
+const FIELD_IDS = { account: 'eAccount', from: 'eFrom', to: 'eTo', date: 'eDate', amount: 'eAmount', person: 'ePerson' };
 const formType = () => document.querySelector('#entryForm input[name="type"]:checked')?.value ?? 'in';
 
 function defaultAccount(list) {
@@ -429,10 +456,8 @@ function defaultAccount(list) {
   return state.tab || list.find((a) => a === last) || list[0];
 }
 
-function fillSelect(sel, list, value, withNew = false) {
-  const full = list.length >= MAX_ACCOUNTS;
-  sel.replaceChildren(...list.map((a) => h('option', { value: a }, a)),
-    withNew ? h('option', { value: NEW_ACCOUNT, disabled: full }, full ? `+ New account (limit of ${MAX_ACCOUNTS} reached)` : '+ New account…') : null);
+function fillSelect(sel, list, value) {
+  sel.replaceChildren(...list.map((a) => h('option', { value: a }, a)));
   sel.value = value ?? '';
 }
 
@@ -441,7 +466,6 @@ function syncFormType() {
   $('normalFields').hidden = t === 'transfer';
   $('transferFields').hidden = t !== 'transfer';
   $('personRow').hidden = t === 'transfer';
-  $('newAccountRow').hidden = t === 'transfer' || $('eAccount').value !== NEW_ACCOUNT;
   $('eDescription').placeholder = t === 'transfer' ? 'Transfer' : '';
   // A quiet cue for the type, in stock Tabler classes: the top strip, the title icon and the Save button.
   const { color, name } = TYPE_CUE[t];
@@ -459,18 +483,16 @@ function clearErrors() {
 function openEntry(row = null) {
   if (!state.source) return;
   const list = accounts(state.records);
+  if (!list.length) return; // add an account first
   const f = row ? entryForm(row, state.records) : null;
   state.editing = row ? { rows: entryRows(row, state.records), form: f } : null;
   const acct = f?.account || defaultAccount(list);
   const other = list.find((a) => a !== acct) ?? '';
   $('entryTitle').textContent = !row ? 'Add entry' : f.type === 'transfer' ? 'Edit transfer' : 'Edit entry';
   for (const r of document.querySelectorAll('#entryForm input[name="type"]')) r.checked = r.value === (f?.type ?? 'in');
-  fillSelect($('eAccount'), list, f ? (f.type === 'transfer' ? acct : f.account) : acct, true);
-  $('accountLimit').hidden = list.length < MAX_ACCOUNTS;
-  $('accountLimit').textContent = `You have ${MAX_ACCOUNTS} accounts, the most this app allows.`;
+  fillSelect($('eAccount'), list, f ? (f.type === 'transfer' ? acct : f.account) : acct);
   fillSelect($('eFrom'), list, f?.type === 'transfer' ? f.from : acct);
   fillSelect($('eTo'), list, f?.type === 'transfer' ? f.to : other);
-  $('eNewAccount').value = '';
   $('eDate').value = f?.date || isoDate(new Date());
   $('eAmount').value = f?.amount ?? '';
   $('ePerson').value = f?.person ?? '';
@@ -493,7 +515,7 @@ function openEntry(row = null) {
 }
 
 const readForm = () => ({
-  type: formType(), account: $('eAccount').value, newAccount: $('eNewAccount').value, from: $('eFrom').value, to: $('eTo').value,
+  type: formType(), account: $('eAccount').value, from: $('eFrom').value, to: $('eTo').value,
   date: $('eDate').value, amount: $('eAmount').value.trim(), person: $('ePerson').value, description: $('eDescription').value,
   note: $('eNote').value, transferId: state.editing?.form.type === 'transfer' ? state.editing.form.transferId : '',
 });
@@ -574,6 +596,111 @@ async function deleteEntry(row) {
   persist();
 }
 
+// ---------- accounts and opening balances ----------
+const side = () => document.querySelector('#accountForm input[name="side"]:checked')?.value ?? 'have';
+let accountMode = null; // { kind: 'add' | 'first' | 'opening', account?, row? }
+
+function openAccounts() {
+  if (!state.source || modalOpen()) return;
+  const list = accounts(state.records);
+  $('accountsList').replaceChildren(...(list.length ? list.map((a) => {
+    const row = openingRow(state.records, a);
+    const f = openingForm(row);
+    const n = Number(f.amount || 0);
+    const bal = tabTotals(state.records.filter((r) => matches(r, { account: a }))).balance;
+    return h('tr', { 'data-account': a },
+      h('td', { class: 'fw-bold' }, a),
+      h('td', {}, !row ? h('span', { class: 'text-secondary' }, 'Not set')
+        : h('span', { class: n && f.side === 'owe' ? 'text-danger' : '' }, n ? `${f.side === 'owe' ? 'Owe ' : ''}${money.format(n)}` : money.format(0),
+          h('span', { class: 'text-secondary' }, ` (${fmtDate(f.date)})`))),
+      h('td', { class: 'text-end ' + (bal < 0 ? 'text-danger' : '') }, money.format(bal)),
+      h('td', {}, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => hideThen('accountsModal', () => openOpening(a)) },
+        icon('pencil'), row ? 'Edit opening balance' : 'Set opening balance')));
+  }) : [h('tr', {}, h('td', { colspan: '4', class: 'text-secondary' }, 'No accounts yet. Press Add account.'))]));
+  $('accountsHint').textContent = `${list.length} of ${MAX_ACCOUNTS} accounts. The opening balance is what the account had (or owed) when you started using this app.`;
+  modal('accountsModal').show();
+}
+
+function clearAccountErrors() {
+  for (const el of document.querySelectorAll('#accountForm .is-invalid')) el.classList.remove('is-invalid');
+  for (const el of document.querySelectorAll('#accountForm .invalid-feedback')) el.textContent = '';
+}
+
+/** The account form: 'add' (a new account), 'first' (the first account of a new file) or the opening balance of `account`. */
+function openAccountForm(mode) {
+  accountMode = mode;
+  const list = accounts(state.records);
+  const f = mode.kind === 'opening' ? openingForm(mode.row, isoDate(new Date())) : { amount: mode.kind === 'first' ? '0' : '', side: 'have', date: isoDate(new Date()) };
+  $('accountTitle').textContent = mode.kind === 'first' ? 'Set up your first account'
+    : mode.kind === 'add' ? 'Add account' : `${mode.row ? 'Edit' : 'Set'} opening balance: ${mode.account}`;
+  $('aNameRow').hidden = mode.kind === 'opening';
+  $('aName').value = mode.kind === 'first' ? 'Personal' : '';
+  $('aAmount').value = f.amount;
+  $('aDate').value = f.date;
+  for (const r of document.querySelectorAll('#accountForm input[name="side"]')) r.checked = r.value === f.side;
+  const full = mode.kind !== 'opening' && list.length >= MAX_ACCOUNTS;
+  $('accountLimitAlert').hidden = !full;
+  $('accountLimitAlert').textContent = `You already have ${MAX_ACCOUNTS} accounts, the most this app allows. Use one of them for new entries.`;
+  $('accountSave').disabled = full;
+  $('accountSave').replaceChildren(icon('device-floppy'), mode.kind === 'opening' ? 'Save opening balance' : 'Add account');
+  clearAccountErrors();
+  $('accountModal').addEventListener('shown.bs.modal', () => (mode.kind === 'opening' ? $('aAmount') : $('aName')).focus(), { once: true });
+  modal('accountModal').show();
+}
+
+const openOpening = (account) => {
+  if (modalOpen()) return;
+  openAccountForm({ kind: 'opening', account, row: openingRow(state.records, account) });
+};
+
+function submitAccount(e) {
+  e.preventDefault();
+  if (!$('accountModal').classList.contains('show')) return;
+  const mode = accountMode;
+  const list = accounts(state.records);
+  const f = { name: $('aName').value.trim(), amount: $('aAmount').value.trim(), side: side(), date: $('aDate').value };
+  const errors = validateOpening(f, mode.kind === 'opening' ? null : list);
+  clearAccountErrors();
+  if (Object.keys(errors).length) {
+    const ids = { name: 'aName', amount: 'aAmount', date: 'aDate' };
+    for (const [k, msg] of Object.entries(errors)) {
+      $(ids[k])?.classList.add('is-invalid');
+      const fb = document.querySelector(`#accountForm .invalid-feedback[data-for="${k}"]`);
+      if (fb) fb.textContent = msg;
+    }
+    $(ids[Object.keys(errors)[0]])?.focus();
+    return;
+  }
+  if (mode.kind !== 'opening') { // a new account is its opening row
+    const row = openingRecord(f.name, f);
+    modal('accountModal').hide();
+    remember([], [row]);
+    state.records = [...state.records, row];
+    state.tab = row.account;
+    render();
+    persist();
+    return;
+  }
+  const before = openingForm(mode.row, '');
+  const changes = openingChanges(before, f);
+  if (mode.row && !changes.length) { modal('accountModal').hide(); return; }
+  const row = openingRecord(mode.row?.account ?? mode.account, f, mode.row?.extra ?? {});
+  if (mode.row) row.id = mode.row.id;
+  hideThen('accountModal', async () => {
+    const ok = await confirmModal({
+      title: `Save the opening balance of ${mode.account}?`,
+      body: h('div', {}, changesTable(changes.length ? changes : openingChanges({ amount: '', side: 'have', date: '' }, f))),
+      ok: 'Save opening balance',
+    });
+    if (!ok) { modal('accountModal').show(); return; }
+    const old = mode.row ? [mode.row] : [];
+    remember(old, [row]);
+    state.records = mode.row ? replaceEntry(state.records, old, [row]) : [...state.records, row];
+    render();
+    persist();
+  });
+}
+
 // ---------- wiring ----------
 function init() {
   initPWA(() => state.dirty || modalOpen());
@@ -606,6 +733,15 @@ function init() {
   }));
   $('missingOther').addEventListener('click', () => hideThen('missingModal', guard(pickAndOpen)));
   $('backupsBtn').addEventListener('click', openBackups);
+  $('accountsBtn').addEventListener('click', openAccounts);
+  $('addAccountBtn').addEventListener('click', () => hideThen('accountsModal', () => openAccountForm({ kind: 'add' })));
+  $('noAccountsAdd').addEventListener('click', () => { if (!modalOpen()) openAccountForm({ kind: 'add' }); });
+  $('accountForm').addEventListener('submit', submitAccount);
+  $('accountForm').addEventListener('input', (e) => e.target.classList.remove('is-invalid'));
+  guardAmount($('aAmount'), (msg) => {
+    $('aAmount').classList.add('is-invalid');
+    document.querySelector('#accountForm .invalid-feedback[data-for="amount"]').textContent = msg;
+  });
   $('undoBtn').addEventListener('click', undoLast);
   $('saveRetryBtn').addEventListener('click', () => { $('saveAlert').hidden = true; persist(); });
   $('saveAlertClose').addEventListener('click', () => { $('saveAlert').hidden = true; });
@@ -618,7 +754,6 @@ function init() {
   $('addBtn').addEventListener('click', () => openEntry());
   $('entryForm').addEventListener('submit', submitEntry);
   for (const r of document.querySelectorAll('#entryForm input[name="type"]')) r.addEventListener('change', () => { clearErrors(); syncFormType(); });
-  $('eAccount').addEventListener('change', () => { syncFormType(); if ($('eAccount').value === NEW_ACCOUNT) $('eNewAccount').focus(); });
   $('entryForm').addEventListener('input', (e) => {
     e.target.classList.remove('is-invalid');
     if (e.target.id === 'eTo' || e.target.id === 'eFrom') { $('eTo').classList.remove('is-invalid'); $('eFrom').classList.remove('is-invalid'); }
