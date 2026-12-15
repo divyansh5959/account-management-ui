@@ -80,6 +80,15 @@ async function open(files = { 'money.csv': SAMPLE }, { noFS = false } = {}) {
       for await (const e of d.values()) names.push(e.name);
       return names.sort();
     };
+    // Simulated failure of writing money.csv itself (for example Excel holding a lock): fails __failWrite times.
+    const realWritable = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = function (opts) {
+      if (window.__failWrite > 0 && this.name.toLowerCase() === 'money.csv') {
+        window.__failWrite--;
+        return Promise.reject(new DOMException('The file is locked by another program (simulated)', 'NoModificationAllowedError'));
+      }
+      return realWritable.call(this, opts);
+    };
     // Simulated failure of the backups folder (for example a full disk).
     const real = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
     FileSystemDirectoryHandle.prototype.getDirectoryHandle = function (name, opts) {
@@ -475,5 +484,42 @@ test('the Add/Edit modal has a quiet type cue in stock Tabler classes', async ()
   await page.dblclick('#grid .ag-row >> nth=0');
   await page.waitForSelector('#entryModal.show');
   assert.equal((await cue()).status, 'modal-status bg-danger');
+  await ctx.close();
+});
+
+test('a failed write keeps the change; opening another folder asks first; Try again saves it', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  const before = await read(page);
+  await page.evaluate(() => { window.__failWrite = 1; });
+  await addEntry(page, { desc: 'Locked by Excel' });
+  await page.waitForSelector('#saveAlert:not([hidden])');
+  assert.match(await page.textContent('#saveAlertTitle'), /Not saved — close money\.csv in Excel, then click Try again/);
+  assert.match(await page.textContent('#saveAlert'), /locked by another program/);
+  assert.equal(await read(page), before, 'money.csv is untouched');
+  await page.fill('#fSearch', 'Locked by Excel');
+  await page.waitForFunction(() => /Showing 1 of/.test(document.getElementById('rowCount').textContent));
+  await page.fill('#fSearch', '');
+
+  // leaving is guarded
+  assert.equal(await page.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; }), true);
+  // opening another folder asks; Cancel keeps everything
+  let asked = '';
+  page.once('dialog', (d) => { asked = d.message(); d.dismiss(); });
+  await page.click('#openFolderBtn');
+  await page.waitForFunction(() => true);
+  await page.waitForTimeout(300);
+  assert.match(asked, /not saved/);
+  assert.equal(await page.isVisible('#ledger'), true);
+  assert.equal(await page.isVisible('#saveAlert'), true);
+
+  const n = (await backups(page)).length;
+  await page.click('#saveRetryBtn');
+  await page.waitForFunction(() => document.getElementById('saveState').textContent.trim() === 'Saved');
+  assert.ok((await read(page)).includes('Locked by Excel'));
+  assert.equal(await page.isHidden('#saveAlert'), true);
+  assert.equal((await backups(page)).length, n + 1, 'Try again backs up first');
+  assert.equal(await page.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; }), false);
+  assert.deepEqual(page.errors, []);
   await ctx.close();
 });

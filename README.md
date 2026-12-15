@@ -110,8 +110,10 @@ one on another computer, copy it into that folder as `money.csv`.
 
 If the file changes on disk while it is open here (for example, you edited it in Excel), the next save asks
 whether to overwrite it or reload it. **Close the file in Excel before you edit it here.** Excel locks open files on
-Windows, so the save would fail. If a save does fail, the app tells you, keeps your change on screen, and saves it
-with your next change.
+Windows, so the save would fail. If a save does fail, `money.csv` is left as it was and your change is kept on
+screen: an alert says **Not saved — close money.csv in Excel, then click Try again**, and **Try again** runs the save
+again (backup first, then the write). Until it is saved, the browser asks before you leave the page, and opening
+another folder asks whether to discard the change.
 
 ## Offline use and installing
 

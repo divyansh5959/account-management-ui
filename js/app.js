@@ -136,7 +136,7 @@ function showMissing(dir, again = false) {
 
 /** Back to the start screen. Returns false if the user chose to stay. */
 function showStart(force = false) {
-  if (!force && state.dirty && !confirm('Your last change is not saved to money.csv yet. Leave it?')) return false;
+  if (!force && state.dirty && !confirm('Your last change is not saved to money.csv yet.\n\nOK: discard it and open the other folder.\nCancel: stay here and click Try again to save it.')) return false;
   state.dirty = false;
   for (const id of ['ledger', 'pageHeader', 'fileStatus']) $(id).hidden = true;
   $('start').hidden = false;
@@ -164,6 +164,7 @@ function setSaveState(text, kind = '') {
 
 function persist() {
   const text = writeLedger(state.records, state.extras);
+  state.dirty = true; // until the write succeeds: leaving the page or opening another folder asks first
   setSaveState('Saving…', 'busy');
   state.saving = state.saving.then(async () => {
     const src = state.source;
@@ -180,12 +181,23 @@ function persist() {
       if (!(await backupFirst(src))) return;
       src.lastModified = await fs.writeHandle(src.handle, text);
       state.dirty = false;
+      $('saveAlert').hidden = true;
       setSaveState('Saved', 'ok');
     } catch (e) {
-      state.dirty = true;
-      setSaveState(`Not saved (${e.message}). Close the file in Excel, then make the change again.`, 'err');
+      // The write failed (Excel holding a lock, say) and the file is as it was. The change stays here until Try again saves it.
+      notSaved('Not saved — close money.csv in Excel, then click Try again',
+        `${e?.message || e}. ${src.name} was not changed. Your change is still shown here and is kept until it is saved.`);
     }
   });
+}
+
+/** Keep the unsaved change on screen and offer Try again, which runs the whole save again (backup, then write). */
+function notSaved(title, text) {
+  state.dirty = true;
+  $('saveAlertTitle').textContent = title;
+  $('saveAlertText').textContent = text;
+  $('saveAlert').hidden = false;
+  setSaveState('Not saved', 'err');
 }
 
 /** Copy the file as it is on disk into backups/ before it is written. False (and nothing is saved) if that fails. */
@@ -195,11 +207,9 @@ async function backupFirst(src) {
     $('saveAlert').hidden = true;
     return true;
   } catch (e) {
-    state.dirty = true;
-    $('saveAlertText').textContent = `${e?.message || e}. Nothing was written to ${src.name}, so the file is as it was before this change. `
-      + `Your change is still shown here: press Try again once the problem is fixed.`;
-    $('saveAlert').hidden = false;
-    setSaveState('Not saved: the backup failed', 'err');
+    notSaved('Not saved: the backup could not be made',
+      `${e?.message || e}. Nothing was written to ${src.name}, so the file is as it was before this change. `
+      + `Your change is still shown here: press Try again once the problem is fixed.`);
     return false;
   }
 }
