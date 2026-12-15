@@ -5,7 +5,7 @@ import { guardAmount } from './amount.js';
 import {
   tabTotals, matches, people, accounts, pairedTransfers, isOrphanTransfer, validateEntry, entryRecords, entryRows,
   entryForm, replaceEntry, removeEntry, entryChanges, entryAccount, MAX_ACCOUNTS,
-  isOpening, openingRow, validateOpening, openingRecord, openingForm, openingChanges,
+  isOpening, openingRow, validateOpening, openingRecord, openingForm, openingChanges, personTotals,
 } from './ledger.js';
 import * as fs from './storage.js';
 import { KEEP_BACKUPS, BACKUP_DIR } from './backups.js';
@@ -24,9 +24,11 @@ const state = {
   saving: Promise.resolve(),
   dir: null,
   tab: '', // '' is the All tab
+  view: 'entries', // 'entries' | 'people': kept across tab switches, back to entries on file open
   editing: null, // { rows, form } while the form edits an existing entry
 };
 let grid = null;
+let peopleGrid = null;
 let paired = new Set();
 let fileOrder = new Map(); // record -> its index in money.csv, the tie-break for same-date rows
 let userSorted = false; // the user clicked a header since this file was opened
@@ -112,6 +114,7 @@ function load(text, source) {
   $('saveAlert').hidden = true;
   userSorted = false; // a newly opened file starts newest first again
   render();
+  setView('entries');
   setSaveState('Saved', 'ok');
 }
 
@@ -404,6 +407,34 @@ function buildGrid() {
     onSortChanged: (e) => { if (e.source === 'uiColumnSorted') userSorted = true; },
     onRowDoubleClicked: (e) => (isOpening(e.data) ? openOpening(e.data.account) : openEntry(e.data)),
   });
+  const sign = (p) => (p.value > 0 ? ['ag-right-aligned-cell', 'text-success'] : p.value < 0 ? ['ag-right-aligned-cell', 'text-danger'] : ['ag-right-aligned-cell']);
+  peopleGrid = createGrid($('peopleGrid'), {
+    theme: themeQuartz,
+    rowData: [],
+    getRowId: (p) => p.data.person.toLowerCase(),
+    domLayout: 'autoHeight',
+    pagination: true,
+    paginationPageSize: 50,
+    overlayNoRowsTemplate: 'No people here yet.',
+    suppressColumnVirtualisation: true, // few columns; it is built while hidden, so render them all
+    defaultColDef: { editable: false, sortable: true, filter: true, resizable: true, flex: 1, minWidth: 110 },
+    columnDefs: [
+      { field: 'person', headerName: 'Person', flex: 2, minWidth: 180 },
+      { field: 'entries', headerName: 'Entries', cellClass: 'ag-right-aligned-cell', filter: 'agNumberColumnFilter', maxWidth: 130 },
+      amountCol('totalIn', 'Total in', 'text-success'),
+      amountCol('totalOut', 'Total out', 'text-danger'),
+      // Largest balance first, whichever way it goes; same size: by name.
+      { field: 'balance', headerName: 'Balance', cellClass: sign, filter: 'agNumberColumnFilter', maxWidth: 170, sort: 'desc',
+        valueFormatter: (p) => fmtMoney(p.value),
+        comparator: (a, b, na, nb) => Math.abs(a) - Math.abs(b) || (nb?.data?.person ?? '').localeCompare(na?.data?.person ?? '') },
+      { field: 'last', headerName: 'Last entry', maxWidth: 160, valueFormatter: (p) => fmtDate(p.value), filter: 'agDateColumnFilter' },
+      { colId: 'actions', headerName: '', sortable: false, filter: false, resizable: false, flex: 0, width: 70, minWidth: 70,
+        cellRenderer: (p) => h('div', { class: 'd-flex align-items-center h-100' },
+          h('button', { type: 'button', class: 'btn btn-sm btn-icon btn-ghost-primary', 'aria-label': `View entries for ${p.data.person}`, title: 'View entries',
+            onclick: () => showPersonEntries(p.data.person) }, icon('list-search'))) },
+    ],
+    onRowClicked: (e) => showPersonEntries(e.data.person),
+  });
 }
 
 function showTotals() {
@@ -420,6 +451,42 @@ function showTotals() {
   $('openingNote').textContent = `includes opening ${money.format(t.opening)}`;
   const inTab = state.records.filter((r) => matches(r, { account: state.tab })).length;
   $('rowCount').textContent = `Showing ${rows.length} of ${inTab} ${inTab === 1 ? 'entry' : 'entries'}`;
+  renderPeople();
+}
+
+// ---------- People view: one row per person, from the same filters (except Person) ----------
+function renderPeople() {
+  if (!peopleGrid) return;
+  const f = { ...filterValues(), person: '' };
+  const list = personTotals(state.records.filter((r) => matches(r, f)), state.tab);
+  peopleGrid.setGridOption('rowData', list);
+  if (state.view === 'people') $('rowCount').textContent = `${list.length} ${list.length === 1 ? 'person' : 'people'}`;
+}
+
+/** Show the Entries or the People view. */
+function setView(view) {
+  state.view = view;
+  for (const b of document.querySelectorAll('#viewSwitch [data-view]')) {
+    const on = b.dataset.view === view;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+  const people = view === 'people';
+  if (people && $('fPerson').value) { $('fPerson').value = ''; grid.onFilterChanged(); } // People lists everyone
+  $('grid').hidden = people;
+  $('peopleGrid').hidden = !people;
+  $('peopleNote').hidden = !people;
+  $('fPersonCol').hidden = people;
+  $('seeAllPeopleCol').hidden = people || !$('fPerson').value;
+  showTotals();
+}
+
+/** Entries, filtered to one person. */
+function showPersonEntries(person) {
+  setView('entries');
+  $('fPerson').value = person;
+  $('seeAllPeopleCol').hidden = false;
+  grid.onFilterChanged();
 }
 
 function renderTabs() {
@@ -443,6 +510,7 @@ function render() {
   const sel = $('fPerson'), cur = sel.value, names = people(tabRows);
   sel.replaceChildren(h('option', { value: '' }, 'Everyone'), ...names.map((n) => h('option', { value: n }, n)));
   sel.value = names.includes(cur) ? cur : '';
+  $('seeAllPeopleCol').hidden = state.view === 'people' || !sel.value;
   grid.setColumnsVisible(['account'], !state.tab);
   fileOrder = new Map(state.records.map((r, i) => [r, i]));
   if (!userSorted) grid.applyColumnState(DEFAULT_SORT);
@@ -770,10 +838,12 @@ function init() {
     if (e.target.id === 'eTo' || e.target.id === 'eFrom') { $('eTo').classList.remove('is-invalid'); $('eFrom').classList.remove('is-invalid'); }
   });
 
-  const applyFilters = () => grid.onFilterChanged();
+  const applyFilters = () => { grid.onFilterChanged(); $('seeAllPeopleCol').hidden = state.view === 'people' || !$('fPerson').value; };
   for (const id of ['fFrom', 'fTo', 'fSearch', 'fPerson']) $(id).addEventListener('input', applyFilters);
   $('filters').addEventListener('submit', (e) => e.preventDefault());
   $('filters').addEventListener('reset', () => setTimeout(applyFilters));
+  for (const b of document.querySelectorAll('#viewSwitch [data-view]')) b.addEventListener('click', () => setView(b.dataset.view));
+  $('seeAllPeople').addEventListener('click', () => setView('people'));
 
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {

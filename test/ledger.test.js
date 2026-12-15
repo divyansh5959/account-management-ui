@@ -5,7 +5,7 @@ import { normalizeRecord, readLedger, writeLedger } from '../js/csv.js';
 import {
   totals, matches, people, accounts, tabTotals, pairedTransfers, isOrphanTransfer, validateEntry, entryRecords,
   entryRows, entryForm, replaceEntry, removeEntry, entryChanges, MAX_ACCOUNTS,
-  isOpening, openingRow, validateOpening, openingRecord, openingForm, openingChanges,
+  isOpening, openingRow, validateOpening, openingRecord, openingForm, openingChanges, personTotals, NO_NAME,
 } from '../js/ledger.js';
 
 const rec = (date, description, inAmt, outAmt, person = '', note = '', account = '') =>
@@ -43,8 +43,8 @@ test('filters: date range inclusive, search over description and note, person ca
   assert.equal(pick({}).length, rows.length);
 });
 
-test('people lists distinct names, first spelling wins, and skips transfer rows', () => {
-  assert.deepEqual(people(rows), ['Asha']);
+test('people lists distinct names, first spelling wins, and skips transfer rows; a blank is "(no name)"', () => {
+  assert.deepEqual(people(rows), ['(no name)', 'Asha']);
   assert.ok(!people(sample()).some((p) => /^[→←]/.test(p)));
 });
 
@@ -236,4 +236,57 @@ test('a row with both In and Out opens as its net and the confirm shows the chan
   // a net of zero cannot be saved as an entry: the amount check says so
   const zero = entryForm(normalizeRecord({ date: '2026-05-01', person: 'x', in: '100', out: '100' }), []);
   assert.ok(validateEntry(zero, ['Personal']).amount);
+});
+
+// ---------- People view ----------
+const tx = (account, date, person, inAmt, outAmt, id) => ({ ...rec(date, 'Move', inAmt, outAmt, person, '', account), transfer_id: id });
+
+test('personTotals: one row per person with mixed ins and outs, names grouped case-insensitively', () => {
+  const recs = [
+    rec('2026-01-05', 'Lent', null, 10000, 'Asha', '', 'Personal'),
+    rec('2026-02-02', 'Back', 4000, null, 'asha', '', 'Personal'),
+    rec('2026-02-03', 'Back', 2500.25, null, 'ASHA ', '', 'Personal'),
+    rec('2026-01-10', 'Sale', 900, null, 'Ravi', '', 'Personal'),
+  ];
+  assert.deepEqual(personTotals(recs), [
+    { person: 'Asha', entries: 3, totalIn: 6500.25, totalOut: 10000, balance: -3499.75, last: '2026-02-03' },
+    { person: 'Ravi', entries: 1, totalIn: 900, totalOut: 0, balance: 900, last: '2026-01-10' },
+  ]);
+});
+
+test('personTotals leaves out transfers and opening rows, and puts a blank person under "(no name)"', () => {
+  const recs = [
+    openingRecord('Personal', { amount: '5000', side: 'have', date: '2026-01-01' }),
+    tx('Personal', '2026-01-02', '→ Savings', null, 3000, 't1'),
+    tx('Savings', '2026-01-02', '← Personal', 3000, null, 't1'),
+    rec('2026-01-03', 'Cash', 200, null, '', '', 'Personal'),
+  ];
+  assert.deepEqual(personTotals(recs), [{ person: NO_NAME, entries: 1, totalIn: 200, totalOut: 0, balance: 200, last: '2026-01-03' }]);
+  assert.equal(rec('2026-01-03', 'x', 1, null, '').person, '');
+  assert.ok(matches(recs[3], { person: NO_NAME }), 'the Person filter finds "(no name)" rows');
+  assert.ok(!matches(recs[0], { person: NO_NAME }), 'but never an opening row');
+});
+
+test('personTotals per account vs All, on sample.csv', () => {
+  const recs = sample();
+  const kabir = (list) => list.find((p) => p.person === 'Kabir Singh');
+  assert.deepEqual(kabir(personTotals(recs)), { person: 'Kabir Singh', entries: 2, totalIn: 1500, totalOut: 2000, balance: -500, last: '2026-12-09' });
+  assert.deepEqual(kabir(personTotals(recs, 'personal')), kabir(personTotals(recs)), 'account names match case-insensitively');
+  assert.equal(kabir(personTotals(recs, 'Business')), undefined);
+  const all = personTotals(recs), split = accounts(recs).flatMap((a) => personTotals(recs, a));
+  const sum = (list, k) => Math.round(list.reduce((s, p) => s + p[k] * 100, 0));
+  for (const k of ['entries', 'totalIn', 'totalOut', 'balance']) assert.equal(sum(all, k), sum(split, k), `${k}: All is the sum of the accounts`);
+  assert.ok(all.every((p) => !/^[→←]/.test(p.person)));
+});
+
+test('personTotals sorts by the size of the balance, largest first, then by name', () => {
+  const recs = [
+    rec('2026-01-01', 'a', 100, null, 'Small'),
+    rec('2026-01-01', 'b', null, 5000, 'Owes most'),
+    rec('2026-01-01', 'c', 3000, null, 'Bea'),
+    rec('2026-01-01', 'd', null, 3000, 'Abe'),
+    rec('2026-01-01', 'e', 50, 50, 'Even'),
+  ];
+  assert.deepEqual(personTotals(recs).map((p) => [p.person, p.balance]),
+    [['Owes most', -5000], ['Abe', -3000], ['Bea', 3000], ['Small', 100], ['Even', 0]]);
 });

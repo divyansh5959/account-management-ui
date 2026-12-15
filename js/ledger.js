@@ -51,7 +51,7 @@ export function matches(r, { account = '', from = '', to = '', search = '', pers
   if (account && !same(r.account, account)) return false;
   if (from && !(r.date >= from)) return false;
   if (to && !(r.date <= to)) return false;
-  if (person && !same(r.person, person)) return false;
+  if (person && (isOpening(r) || !same(String(r.person ?? '').trim() || NO_NAME, person))) return false;
   const q = search.trim().toLowerCase();
   if (q && !`${r.description}\n${r.note}`.toLowerCase().includes(q)) return false;
   return true;
@@ -64,8 +64,35 @@ function distinct(records, field) {
   return [...seen.values()];
 }
 
-/** Distinct person names, sorted. Transfer rows ("→ Savings") are not people. */
-export const people = (records) => distinct(records.filter((r) => !r.transfer_id), 'person').sort((a, b) => a.localeCompare(b));
+/** Distinct person names, sorted. Transfer rows ("→ Savings") and opening rows are not people; a blank is "(no name)". */
+export const people = (records) => distinct(records.filter((r) => !r.transfer_id && !isOpening(r))
+  .map((r) => ({ person: String(r.person ?? '').trim() || NO_NAME })), 'person').sort((a, b) => a.localeCompare(b));
+
+export const NO_NAME = '(no name)';
+
+/**
+ * One row per person for the People view, in `account` ('' = every account):
+ * { person, entries, totalIn, totalOut, balance, last } with balance = in − out and last the latest ISO date.
+ * Opening rows and transfer rows are left out (a transfer's person is an account). Names group case-insensitively,
+ * first spelling wins; a blank person (only possible in a hand-edited file) groups under "(no name)".
+ * Sorted by the size of the balance, largest first, then by name.
+ */
+export function personTotals(rows, account = '') {
+  const groups = new Map();
+  for (const r of rows) {
+    if (isOpening(r) || r.transfer_id || (account && !same(r.account, account))) continue;
+    const name = String(r.person ?? '').trim() || NO_NAME;
+    const g = groups.get(name.toLowerCase()) ?? { person: name, entries: 0, i: 0, o: 0, last: '' };
+    g.entries++;
+    g.i += Math.round(num(r.in) * 100);
+    g.o += Math.round(num(r.out) * 100);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(r.date ?? '') && r.date > g.last) g.last = r.date;
+    groups.set(name.toLowerCase(), g);
+  }
+  return [...groups.values()]
+    .map(({ person, entries, i, o, last }) => ({ person, entries, totalIn: round2(i / 100), totalOut: round2(o / 100), balance: round2((i - o) / 100), last }))
+    .sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance) || a.person.localeCompare(b.person));
+}
 
 /** Account names in the order they first appear in the file, opening rows included. Empty for an empty file. */
 export const accounts = (records) => distinct(records, 'account');

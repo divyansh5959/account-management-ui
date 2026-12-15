@@ -14,14 +14,15 @@ CSS**: the look comes from the two libraries' defaults. There is no build step.
 
 ## How to use
 
-The start screen shows the same six steps in a **How to use** card under the Open folder card:
+The start screen shows the same seven steps in a **How to use** card under the Open folder card:
 
 1. Make one folder on your computer (for example `Documents\Hisaab`) and open it here.
 2. No `money.csv` in it? The app will make one for you. All your entries are saved in this file only.
 3. Before every save, a copy goes in the `backups` folder. The last 20 copies are kept.
 4. Make separate accounts — like Personal, Shop 1, Shop 2.
 5. Add Money in or Money out in any account, or use Transfer to move money from one account to another.
-6. Nothing goes on the internet. Your data stays on your computer.
+6. Click People to see each person's total in, out and balance. Click a name to see their entries.
+7. Nothing goes on the internet. Your data stays on your computer.
 
 ## Getting started
 
@@ -68,6 +69,21 @@ computer** and Open folder is turned off: they can't write to a file on your com
   Edit an entry with its pencil button, or by double-clicking the row.
   Delete it with the bin button. An account's opening balance row shows an **Opening** badge; its pencil opens the
   opening balance form, and it has no bin button (set it to 0 instead).
+
+### People
+
+The Entries card has an **Entries | People** switch. **People** shows one row per person in the selected account
+tab (All covers every account): how many entries, Total in, Total out, **Balance** (money in from them − money out
+to them; green when they have paid you more, red when you have paid them more) and the date of their last entry.
+The biggest balance, either way, comes first.
+
+- Transfers and opening balances are left out: a transfer's "person" is one of your own accounts.
+- The **From/To** dates and **Search** apply to People too, so you can see, say, who owes what for this month.
+  The Person list is hidden there, because People already lists everyone.
+- Click a person (or the **View entries** icon) to go to Entries, filtered to that person. While the Person filter
+  is set, **See all people** next to it goes back to People.
+- The view you pick stays when you change account tab; opening a file starts on Entries.
+- A row with no person (only possible if the file was edited by hand) is shown as **(no name)**.
 
 ### Accounts and opening balances
 
@@ -215,6 +231,12 @@ Total out leave opening rows out.
 Saving writes the standard header row and ISO dates, so the first save may reformat those two things.
 
 ## What's new
+
+### 2.1.0
+
+- **People view:** a new **People** switch in the Entries card shows each person's entries, total in, total out
+  and balance, biggest balance first. Click a name to see their entries; **See all people** brings you back.
+  It follows the account tab, the dates and Search, and leaves out transfers and opening balances.
 
 ### 2.0.0
 

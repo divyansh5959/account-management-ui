@@ -620,6 +620,7 @@ test('start screen: the How to use card, only there', async () => {
     'Before every save, a copy goes in the "backups" folder. The last 20 copies are kept.',
     'Make separate accounts — like Personal, Shop 1, Shop 2.',
     'Add Money in or Money out in any account, or use Transfer to move money from one account to another.',
+    "Click People to see each person's total in, out and balance. Click a name to see their entries.",
     'Nothing goes on the internet. Your data stays on your computer.',
   ]);
   const [a, b] = await page.$$eval('#start .card', (els) => els.map((e) => e.getBoundingClientRect().width));
@@ -705,6 +706,132 @@ test('grid headers: exactly Account | Date | Description | Person | In | Out | N
   await page.click('#accountTabs [data-account="Personal"]');
   await page.waitForFunction(() => !document.querySelector('#grid .ag-header-cell[col-id="account"]'));
   assert.deepEqual((await headers(page)).map((c) => c.text), ['Date', 'Description', 'Person', 'In', 'Out', 'Note', '']);
+  await ctx.close();
+});
+
+/** The People grid's rows, top to bottom, as the cells read. */
+const peopleRows = async (page) => { await page.waitForFunction(() => {
+  const n = Number(/^(\d+) (person|people)$/.exec(document.getElementById('rowCount').textContent)?.[1] ?? -1);
+  const rows = [...document.querySelectorAll('#peopleGrid .ag-row')];
+  return rows.length === n && rows.every((r) => r.querySelector('[col-id="balance"]') && r.querySelector('[col-id="last"]'));
+}); return page.$$eval('#peopleGrid .ag-row', (els) => {
+  const seen = new Map();
+  for (const r of els) {
+    const cell = (c) => r.querySelector(`[col-id="${c}"]`)?.textContent ?? '';
+    seen.set(r.getAttribute('row-id'), { i: Number(r.getAttribute('row-index')), person: cell('person'), entries: cell('entries'),
+      in: cell('totalIn'), out: cell('totalOut'), balance: cell('balance'), balanceClass: r.querySelector('[col-id="balance"]')?.className ?? '', last: cell('last') });
+  }
+  return [...seen.values()].sort((a, b) => a.i - b.i).map(({ i, ...rest }) => rest);
+}); };
+const view = (page) => page.$eval('#viewSwitch .nav-link.active', (e) => e.dataset.view);
+
+test('People: Entries | People switch in the same card; the view stays across tabs and resets on file open', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  assert.deepEqual(await page.$$eval('#viewSwitch .nav-link', (els) => els.map((e) => e.textContent.trim())), ['Entries', 'People']);
+  assert.match(await page.getAttribute('#viewSwitch', 'class'), /\bnav nav-segmented\b/);
+  assert.equal(await view(page), 'entries');
+  assert.equal(await page.isHidden('#peopleGrid'), true);
+  await page.click('#viewPeople');
+  assert.equal(await view(page), 'people');
+  assert.equal(await page.isVisible('#peopleGrid'), true);
+  assert.equal(await page.isHidden('#grid'), true);
+  assert.equal(await page.isHidden('#fPersonCol'), true, 'Person filter is hidden in People');
+  assert.equal(await page.isVisible('#fSearch'), true, 'Search stays: it filters which entries are counted');
+  assert.equal((await page.textContent('#peopleNote')).trim(), 'Balance = money in from them − money out to them. Transfers and opening balances are left out.');
+  assert.match(await page.getAttribute('#peopleNote', 'class'), /text-secondary small/);
+  assert.equal(await page.getAttribute('#peopleGrid .ag-header-cell[col-id="balance"]', 'aria-sort'), 'descending');
+  await page.click('#accountTabs [data-account="Business"]');
+  assert.equal(await view(page), 'people', 'a tab switch keeps the view');
+  await page.waitForFunction(() => ![...document.querySelectorAll('#peopleGrid .ag-row')].some((r) => /Kabir Singh/.test(r.textContent)));
+  const biz = (await peopleRows(page)).map((r) => r.person);
+  assert.ok(biz.includes('Fixit') && !biz.includes('Kabir Singh'), 'only Business people in the Business tab');
+  await page.click('#viewEntries');
+  assert.equal(await view(page), 'entries');
+  await page.click('#viewPeople');
+  await page.reload();
+  await page.click('#startFolderBtn');
+  await page.waitForSelector('#ledger:not([hidden])');
+  assert.equal(await view(page), 'entries', 'a file open starts in Entries');
+  assert.equal(await page.isVisible('#grid'), true);
+  await ctx.close();
+});
+
+test('People: numbers for sample.csv, largest balance first, transfers and openings left out', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await page.click('#viewPeople');
+  await page.waitForSelector('#peopleGrid .ag-row');
+  const list = await peopleRows(page);
+  const kabir = list.find((r) => r.person === 'Kabir Singh');
+  assert.deepEqual({ ...kabir, balanceClass: undefined }, { person: 'Kabir Singh', entries: '2', in: '₹1,500.00', out: '₹2,000.00', balance: '-₹500.00', balanceClass: undefined, last: '9 Dec 2026' });
+  assert.match(kabir.balanceClass, /\btext-danger\b/);
+  assert.match(list.find((r) => r.person === 'Acme Labs').balanceClass, /\btext-success\b/);
+  assert.ok(!list.some((r) => /^[→←]|^$|\(no name\)/.test(r.person)), 'no transfer sides, no opening rows');
+  const sizes = list.map((r) => Math.abs(Number(r.balance.replace(/[^\d.-]/g, ''))));
+  assert.deepEqual(sizes, [...sizes].sort((a, b) => b - a), 'largest balance first');
+  assert.equal(await page.textContent('#rowCount'), `${list.length} people`);
+  // The From/To range applies: before 1 Dec, Kabir has only the 2,000 out.
+  await page.fill('#fTo', '2026-11-30');
+  await page.waitForFunction(() => [...document.querySelectorAll('#peopleGrid .ag-row')].some((r) => /Kabir Singh/.test(r.textContent) && /-₹2,000\.00/.test(r.textContent)));
+  await page.click('#fClear');
+  await ctx.close();
+});
+
+test('People: a row click opens Entries for that person; "See all people" goes back', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  assert.equal(await page.isHidden('#seeAllPeopleCol'), true);
+  await page.click('#viewPeople');
+  await page.click('#peopleGrid .ag-row:has-text("Kabir Singh") [col-id="person"]');
+  assert.equal(await view(page), 'entries');
+  assert.equal(await page.inputValue('#fPerson'), 'Kabir Singh');
+  assert.equal(await page.textContent('#rowCount'), 'Showing 2 of 28 entries');
+  assert.equal(await page.isVisible('#seeAllPeople'), true);
+  assert.equal((await page.textContent('#seeAllPeople')).trim(), 'See all people');
+  await page.waitForFunction(() => document.querySelectorAll('#grid .ag-row').length === 2, null, { timeout: 5000 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.mouse.move(0, 0);
+  await gridSettled(page);
+  await page.waitForTimeout(500); // AG Grid's row animation
+  await shot(page, 'v2.1.0-entries-filtered.png');
+  await page.click('#seeAllPeople');
+  assert.equal(await view(page), 'people');
+  assert.equal(await page.inputValue('#fPerson'), '', 'People shows everyone');
+  // The "View entries" icon does the same.
+  await page.click('#peopleGrid .ag-row:has-text("Meera Iyer") button[title="View entries"]');
+  assert.equal(await view(page), 'entries');
+  assert.equal(await page.inputValue('#fPerson'), 'Meera Iyer');
+  // Choosing Everyone by hand hides the link.
+  await page.selectOption('#fPerson', '');
+  assert.equal(await page.isHidden('#seeAllPeopleCol'), true);
+  await ctx.close();
+});
+
+test('People updates after adding an entry', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await page.click('#viewPeople');
+  await addEntry(page, { desc: 'Kabir again', amount: '700', person: 'Kabir Singh', type: 'in' });
+  await addEntry(page, { desc: 'New friend', amount: '250', person: 'Zoya Khan', type: 'out' });
+  assert.equal(await view(page), 'people', 'still People after saving');
+  const list = await peopleRows(page);
+  const kabir = list.find((r) => r.person === 'Kabir Singh');
+  assert.deepEqual([kabir.entries, kabir.in, kabir.out, kabir.balance], ['3', '₹2,200.00', '₹2,000.00', '₹200.00']);
+  assert.match(kabir.balanceClass, /\btext-success\b/, 'the balance turned positive');
+  const zoya = list.find((r) => r.person === 'Zoya Khan');
+  assert.deepEqual([zoya?.entries, zoya?.in, zoya?.out, zoya?.balance], ['1', '₹0.00', '₹250.00', '-₹250.00'], 'a new person appears');
+  await ctx.close();
+});
+
+test('People screenshot', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await page.click('#viewPeople');
+  await page.mouse.move(0, 0);
+  await page.waitForSelector('#peopleGrid .ag-row');
+  await page.waitForTimeout(300);
+  await shot(page, 'v2.1.0-people.png');
   await ctx.close();
 });
 

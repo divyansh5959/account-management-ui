@@ -98,6 +98,7 @@
                     <li>Before every save, a copy goes in the "backups" folder. The last 20 copies are kept.</li>
                     <li>Make separate accounts — like Personal, Shop 1, Shop 2.</li>
                     <li>Add Money in or Money out in any account, or use Transfer to move money from one account to another.</li>
+                    <li>Click People to see each person's total in, out and balance. Click a name to see their entries.</li>
                     <li>Nothing goes on the internet. Your data stays on your computer.</li>
                   </ol>
                 </div>
@@ -154,7 +155,10 @@
 
             <div class="card">
               <div class="card-header">
-                <h3 class="card-title">Entries</h3>
+                <nav class="nav nav-segmented" role="tablist" aria-label="View" id="viewSwitch">
+                  <button type="button" class="nav-link active" role="tab" aria-selected="true" data-view="entries" id="viewEntries"><i class="ti ti-list icon"></i>Entries</button>
+                  <button type="button" class="nav-link" role="tab" aria-selected="false" data-view="people" id="viewPeople"><i class="ti ti-users icon"></i>People</button>
+                </nav>
                 <div class="card-actions text-secondary" id="rowCount"></div>
               </div>
               <div class="card-body border-bottom">
@@ -163,11 +167,17 @@
                   <div class="col-sm-2"><label class="form-label" for="fTo">To</label><input type="date" class="form-control" id="fTo"></div>
                   <div class="col"><label class="form-label" for="fSearch">Search</label>
                     <div class="input-icon"><span class="input-icon-addon"><i class="ti ti-search icon"></i></span><input type="search" class="form-control" id="fSearch" placeholder="Description or note"></div></div>
-                  <div class="col-sm-2"><label class="form-label" for="fPerson">Person</label><select class="form-select" id="fPerson"><option value="">Everyone</option></select></div>
+                  <div class="col-sm-2" id="fPersonCol"><label class="form-label" for="fPerson">Person</label><select class="form-select" id="fPerson"><option value="">Everyone</option></select></div>
+                  <div class="col-auto" id="seeAllPeopleCol" hidden><button type="button" class="btn btn-outline-primary" id="seeAllPeople"><i class="ti ti-users icon"></i>See all people</button></div>
                   <div class="col-auto"><button type="reset" class="btn" id="fClear"><i class="ti ti-x icon"></i>Clear</button></div>
                 </form>
               </div>
               <div id="grid" role="region" aria-label="Entries"></div>
+              <div id="peopleGrid" role="region" aria-label="People" hidden></div>
+              <div class="card-footer text-secondary small" id="peopleNote" hidden>
+                <i class="ti ti-info-circle icon"></i>
+                Balance = money in from them − money out to them. Transfers and opening balances are left out.
+              </div>
             </div>
           </div>
 
