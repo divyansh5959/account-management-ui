@@ -18,6 +18,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const repo = fileURLToPath(new URL('../..', import.meta.url));
 const SAMPLE = readFileSync(join(repo, 'sample.csv'), 'utf8');
 const SHOTS = process.env.SHOTS;
+const VERSION = /APP_VERSION = '([^']+)'/.exec(readFileSync(join(repo, 'js/version.js'), 'utf8'))[1];
 
 // A copy of the app, so the update test can change its version without touching the repo.
 const root = mkdtempSync(join(tmpdir(), 'amui-e2e-'));
@@ -298,15 +299,66 @@ test('undo: add, edit, delete and transfer, each through the save path', async (
   await ctx.close();
 });
 
-test('folder mode reopens with one Reconnect button', async () => {
+test('remembered folder: Reconnect is first and primary, "Open a different folder" is an outline button under it', async () => {
   const { ctx, page } = await open();
   await openFolder(page);
+  assert.equal(await page.getAttribute('#openFolderBtn', 'class'), 'btn btn-outline-secondary', 'header button is outline once open');
+  assert.equal(await page.isVisible('#openFolderBtn'), true);
   await page.reload();
-  await page.waitForSelector('#reconnectBtn:not([hidden])');
-  assert.match(await page.textContent('#reconnectBtn'), /^Reconnect My ledger$/);
+  await page.waitForSelector('#reconnectGroup:not([hidden])');
+  const btns = await page.$$eval('#start .empty-action button', (els) => els.filter((e) => e.offsetParent).map((e) => ({ id: e.id, cls: e.className, text: e.textContent.trim() })));
+  assert.deepEqual(btns, [
+    { id: 'reconnectBtn', cls: 'btn btn-primary btn-lg w-100', text: 'Reconnect "My ledger"' },
+    { id: 'startFolderBtn', cls: 'btn btn-outline-secondary w-100', text: 'Open a different folder' },
+  ]);
+  assert.match(await page.textContent('#reconnectGroup .text-secondary.small'), /Opens the same folder and money\.csv again — no need to pick it\./);
+  assert.ok(await page.$('#reconnectBtn i.ti-folder'));
+  assert.equal(await page.isHidden('#openFolderBtn'), true, 'no folder control in the header on the start screen');
+  assert.equal(await page.locator('header #reconnectBtn').count(), 0);
+  await page.mouse.move(5, 300); // the pointer still rests where Open folder was clicked; don't shoot a hover
+  await page.waitForTimeout(300);
+  await shot(page, 'v1.3.1-reconnect.png');
   await page.click('#reconnectBtn');
   await page.waitForSelector('#ledger:not([hidden])');
   assert.equal(await page.isVisible('#backupsBtn'), true);
+  assert.deepEqual(page.errors, []);
+  await ctx.close();
+});
+
+test('no remembered folder: only the primary Open folder button', async () => {
+  const { ctx, page } = await open();
+  await page.waitForSelector('#startFolderBtn');
+  await page.waitForTimeout(300); // initReconnect has looked
+  const btns = await page.$$eval('#start .empty-action button', (els) => els.filter((e) => e.offsetParent).map((e) => ({ id: e.id, cls: e.className, text: e.textContent.trim() })));
+  assert.deepEqual(btns, [{ id: 'startFolderBtn', cls: 'btn btn-primary', text: 'Open folder' }]);
+  assert.equal(await page.isHidden('#openFolderBtn'), true);
+  await ctx.close();
+});
+
+test('Reconnect: denied permission or a deleted folder shows an alert, and Open a different folder still works', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await page.reload();
+  await page.waitForSelector('#reconnectGroup:not([hidden])');
+  await page.evaluate(() => {
+    FileSystemHandle.prototype.queryPermission = async () => 'prompt';
+    FileSystemHandle.prototype.requestPermission = async () => 'denied';
+  });
+  await page.click('#reconnectBtn');
+  await page.waitForSelector('#startError:not([hidden])');
+  assert.match(await page.textContent('#startError'), /permission to edit "My ledger" was not given/);
+  assert.equal(await page.isEnabled('#startFolderBtn'), true);
+
+  await page.reload();
+  await page.waitForSelector('#reconnectGroup:not([hidden])');
+  await page.evaluate(async () => (await navigator.storage.getDirectory()).removeEntry('My ledger', { recursive: true }));
+  await page.click('#reconnectBtn');
+  await page.waitForSelector('#startError:not([hidden])');
+  assert.match(await page.textContent('#startError'), /"My ledger" was moved, renamed or deleted/);
+  // pick another folder: it replaces the remembered one
+  await page.evaluate(() => localStorage.removeItem('e2e.seeded'));
+  await page.click('#startFolderBtn');
+  await page.waitForSelector('#ledger:not([hidden])');
   await ctx.close();
 });
 
@@ -317,7 +369,7 @@ test('offline: the app reloads without a network and still saves with a backup; 
   assert.equal(await page.evaluate(() => !!navigator.serviceWorker.controller), true);
   await ctx.setOffline(true);
   await page.reload();
-  assert.equal(await page.textContent('#appVersion'), 'v1.3.0');
+  assert.equal(await page.textContent('#appVersion'), `v${VERSION}`);
   assert.equal(await page.textContent('#offlineState'), 'Offline.');
   await openFolder(page);
   await addEntry(page, { desc: 'Offline save' });
@@ -328,11 +380,11 @@ test('offline: the app reloads without a network and still saves with a backup; 
 
   const vfile = join(root, 'js/version.js');
   const v = readFileSync(vfile, 'utf8');
-  writeFileSync(vfile, v.replace("'1.3.0'", "'1.3.1'"));
+  writeFileSync(vfile, v.replace(`'${VERSION}'`, "'9.9.9'"));
   try {
     await page.reload();
     await page.waitForSelector('#updateToast.show', { timeout: 15000 });
-    assert.match(await page.textContent('#updateText'), /v1\.3\.0 → v1\.3\.1/);
+    assert.ok((await page.textContent('#updateText')).includes(`v${VERSION} → v9.9.9`));
   } finally { writeFileSync(vfile, v); }
   assert.deepEqual(page.errors, []);
   await ctx.close();

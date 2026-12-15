@@ -101,6 +101,7 @@ function load(text, source) {
   $('ledger').hidden = false;
   $('pageHeader').hidden = false;
   $('fileStatus').hidden = false;
+  $('openFolderBtn').hidden = false;
   $('filters').reset();
   undo.clear();
   updateUndo();
@@ -111,7 +112,7 @@ function load(text, source) {
 
 /** Open money.csv in `dir`, or ask what to do when the folder has none. */
 async function openFolder(dir) {
-  if (!(await fs.ensurePermission(dir))) throw new Error('Permission to edit the folder was not given.');
+  if (!(await fs.ensurePermission(dir))) throw new Error(PERMISSION_DENIED);
   state.dir = dir;
   const handle = await fs.findMoneyCSV(dir);
   if (!handle) { showMissing(dir); return; }
@@ -138,21 +139,37 @@ function showMissing(dir, again = false) {
 function showStart(force = false) {
   if (!force && state.dirty && !confirm('Your last change is not saved to money.csv yet.\n\nOK: discard it and open the other folder.\nCancel: stay here and click Try again to save it.')) return false;
   state.dirty = false;
-  for (const id of ['ledger', 'pageHeader', 'fileStatus']) $(id).hidden = true;
+  for (const id of ['ledger', 'pageHeader', 'fileStatus', 'openFolderBtn']) $(id).hidden = true;
   $('start').hidden = false;
+  initReconnect(); // a folder opened since the page loaded is now the remembered one
   return true;
 }
 
+/** Start screen: with a remembered folder, a large Reconnect button first and "Open a different folder" under it. */
 async function initReconnect() {
   const saved = await fs.recall();
-  if (saved?.kind !== 'folder' || !saved.handle) return; // a single file remembered by v1.2 or older is not reopened
-  // One Reconnect button: the browser asks again for permission to the folder, then money.csv opens.
-  $('reconnectBtn').replaceChildren(icon('plug-connected'), `Reconnect ${saved.handle.name}`);
-  $('reconnectBtn').title = `Open ${MONEY_CSV} in the ${saved.handle.name} folder again`;
-  $('reconnectBtn').onclick = guard(() => openFolder(saved.handle));
-  $('reconnectBtn').hidden = false;
-  $('forgetBtn').hidden = false;
+  const has = saved?.kind === 'folder' && !!saved.handle; // a single file remembered by v1.2 or older is not reopened
+  $('reconnectGroup').hidden = !has;
+  $('forgetBtn').hidden = !has;
+  $('startFolderBtn').className = has ? 'btn btn-outline-secondary w-100' : 'btn btn-primary';
+  $('startFolderBtn').replaceChildren(icon('folder-open'), has ? 'Open a different folder' : 'Open folder');
+  if (!has) return;
+  const name = saved.handle.name;
+  $('reconnectBtn').replaceChildren(icon('folder'), `Reconnect "${name}"`);
+  // The browser asks again for permission to the folder (requestPermission, readwrite), then money.csv opens.
+  $('reconnectBtn').onclick = guard(async () => {
+    try { await openFolder(saved.handle); }
+    catch (e) {
+      if (e?.name === 'AbortError') throw e;
+      throw new Error(e?.name === 'NotFoundError'
+        ? `Couldn't reconnect: the folder "${name}" was moved, renamed or deleted. Use Open a different folder to pick it where it is now.`
+        : e?.message === PERMISSION_DENIED
+          ? `Couldn't reconnect: permission to edit "${name}" was not given. Press Reconnect again and choose Allow, or use Open a different folder.`
+          : `Couldn't reconnect to "${name}": ${e?.message || e}. Use Open a different folder.`);
+    }
+  });
 }
+const PERMISSION_DENIED = 'Permission to edit the folder was not given.';
 
 // ---------- saving ----------
 function setSaveState(text, kind = '') {
@@ -592,7 +609,7 @@ function init() {
   $('undoBtn').addEventListener('click', undoLast);
   $('saveRetryBtn').addEventListener('click', () => { $('saveAlert').hidden = true; persist(); });
   $('saveAlertClose').addEventListener('click', () => { $('saveAlert').hidden = true; });
-  $('forgetBtn').addEventListener('click', guard(async () => { await fs.forget(); $('reconnectBtn').hidden = true; $('forgetBtn').hidden = true; }));
+  $('forgetBtn').addEventListener('click', guard(async () => { await fs.forget(); await initReconnect(); }));
   guardAmount($('eAmount'), (msg) => {
     $('eAmount').classList.add('is-invalid');
     document.querySelector('#entryForm .invalid-feedback[data-for="amount"]').textContent = msg;

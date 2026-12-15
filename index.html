@@ -34,7 +34,7 @@
           <span class="text-secondary small" id="saveState" role="status" aria-live="polite"></span>
         </div>
         <div class="navbar-nav flex-row align-items-center gap-2 ms-auto">
-          <button type="button" class="btn" id="openFolderBtn"><i class="ti ti-folder icon"></i>Open folder</button>
+          <button type="button" class="btn btn-outline-secondary" id="openFolderBtn" hidden><i class="ti ti-folder icon"></i>Open folder</button>
           <button type="button" class="btn btn-icon" id="themeBtn" aria-label="Switch between dark and light theme" title="Dark or light theme"><i class="ti ti-moon icon"></i></button>
         </div>
       </div>
@@ -73,9 +73,12 @@
                     <div class="empty-icon"><i class="ti ti-folder icon text-primary"></i></div>
                     <p class="empty-title">Open the folder with your money.csv</p>
                     <p class="empty-subtitle text-secondary">Your accounts live in money.csv, in a folder on your computer. Every change you make here is written straight back to it, with a backup first, and nothing is uploaded.</p>
-                    <div class="empty-action d-flex flex-wrap justify-content-center gap-2">
+                    <div class="empty-action">
+                      <div class="mb-3" id="reconnectGroup" hidden>
+                        <button type="button" class="btn btn-primary btn-lg w-100" id="reconnectBtn"></button>
+                        <div class="text-secondary small mt-2">Opens the same folder and money.csv again — no need to pick it.</div>
+                      </div>
                       <button type="button" class="btn btn-primary" id="startFolderBtn"><i class="ti ti-folder-open icon"></i>Open folder</button>
-                      <button type="button" class="btn" id="reconnectBtn" hidden></button>
                     </div>
                     <div class="mt-3 d-flex gap-3 justify-content-center">
                       <button type="button" class="btn btn-link btn-sm link-secondary" id="forgetBtn" hidden>Forget this folder</button>

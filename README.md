@@ -26,8 +26,13 @@ CSS**: the look comes from the two libraries' defaults. There is no build step.
    - **Choose another folder**.
 
 To bring an existing file from somewhere else, copy it into the folder and rename it to `money.csv` before you
-open the folder. The header shows the folder name and `money.csv`. Next time, the start screen has one
-**Reconnect** button: the browser asks for permission to the folder again, and `money.csv` opens.
+open the folder. The header shows the folder name and `money.csv`.
+
+Next time, the start screen puts a large **Reconnect "&lt;folder name&gt;"** button first: the browser asks for
+permission to the folder again, and `money.csv` opens, with no need to pick it. Under it, **Open a different
+folder** picks another one, which then becomes the remembered folder. If permission is refused, or the folder was
+moved or deleted, an alert says so and Open a different folder still works. **Forget this folder** removes the
+remembered folder, leaving just **Open folder**.
 
 In other browsers (Firefox, Safari, phones), the app shows **This app needs Google Chrome or Microsoft Edge on a
 computer** and Open folder is turned off: they can't write to a file on your computer.
