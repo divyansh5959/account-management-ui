@@ -29,27 +29,18 @@
       <div class="container-xl">
         <a class="navbar-brand navbar-brand-autodark pe-3" href="./"><i class="ti ti-notebook fs-1 text-primary me-2"></i>Hisaab</a>
         <div class="navbar-nav flex-row align-items-center gap-2 me-auto" id="fileStatus" hidden>
-          <span class="badge bg-blue-lt" id="fileName"></span>
+          <span class="badge bg-blue-lt"><i class="ti ti-folder icon me-1"></i><span id="folderName"></span></span>
+          <span class="badge bg-blue-lt"><i class="ti ti-file-spreadsheet icon me-1"></i>money.csv</span>
           <span class="text-secondary small" id="saveState" role="status" aria-live="polite"></span>
         </div>
         <div class="navbar-nav flex-row align-items-center gap-2 ms-auto">
-          <button type="button" class="btn" id="openFileBtn"><i class="ti ti-file-text icon"></i>Open CSV</button>
           <button type="button" class="btn" id="openFolderBtn"><i class="ti ti-folder icon"></i>Open folder</button>
-          <button type="button" class="btn" id="newBtn"><i class="ti ti-file-plus icon"></i>New CSV</button>
-          <button type="button" class="btn btn-warning" id="downloadBtn" hidden><i class="ti ti-download icon"></i>Download updated CSV</button>
           <button type="button" class="btn btn-icon" id="themeBtn" aria-label="Switch between dark and light theme" title="Dark or light theme"><i class="ti ti-moon icon"></i></button>
         </div>
       </div>
     </header>
 
     <div class="page-wrapper">
-      <div class="container-xl pt-3" id="fallbackBanner" hidden>
-        <div class="alert alert-warning mb-0" role="note">
-          <div class="d-flex"><div><i class="ti ti-alert-triangle icon alert-icon"></i></div>
-            <div>This browser can't save to your file. Use Edge or Chrome to edit the CSV in place, or carry on here and press <strong>Download updated CSV</strong> to save.</div></div>
-        </div>
-      </div>
-
       <div class="page-header d-print-none" id="pageHeader" hidden>
         <div class="container-xl">
           <div class="row g-2 align-items-center">
@@ -59,7 +50,7 @@
             </div>
             <div class="col-auto ms-auto d-flex gap-2">
               <button type="button" class="btn" id="undoBtn" aria-keyshortcuts="Control+Z" title="Undo the last change (Ctrl+Z)" disabled><i class="ti ti-arrow-back-up icon"></i>Undo</button>
-              <button type="button" class="btn" id="backupsBtn" title="Backups of this file, in the backups folder" hidden><i class="ti ti-history icon"></i>Backups</button>
+              <button type="button" class="btn" id="backupsBtn" title="Backups of money.csv, in the backups folder"><i class="ti ti-history icon"></i>Backups</button>
               <button type="button" class="btn btn-primary" id="addBtn" aria-keyshortcuts="N" title="Add an entry (N)"><i class="ti ti-plus icon"></i>Add entry</button>
             </div>
           </div>
@@ -69,39 +60,28 @@
       <div class="page-body">
         <div class="container-xl">
 
-          <!-- Shown until a file is open -->
+          <!-- Shown until money.csv is open -->
           <div id="start">
             <div class="container-tight py-4">
               <div class="card card-md">
                 <div class="card-body">
+                  <div class="alert alert-danger" id="unsupportedAlert" role="alert" hidden>
+                    <div class="d-flex"><div><i class="ti ti-browser-x icon alert-icon"></i></div>
+                      <div>This app needs Google Chrome or Microsoft Edge on a computer.</div></div>
+                  </div>
                   <div class="empty">
-                    <div class="empty-icon"><i class="ti ti-file-spreadsheet icon text-primary"></i></div>
-                    <p class="empty-title">Open or create a CSV to start</p>
-                    <p class="empty-subtitle text-secondary">Your accounts live in a CSV file on your computer. Every change you make here is written straight back to it, and nothing is uploaded.</p>
+                    <div class="empty-icon"><i class="ti ti-folder icon text-primary"></i></div>
+                    <p class="empty-title">Open the folder with your money.csv</p>
+                    <p class="empty-subtitle text-secondary">Your accounts live in money.csv, in a folder on your computer. Every change you make here is written straight back to it, with a backup first, and nothing is uploaded.</p>
                     <div class="empty-action d-flex flex-wrap justify-content-center gap-2">
-                      <button type="button" class="btn btn-primary" id="reconnectBtn" hidden></button>
-                      <button type="button" class="btn btn-primary" id="startOpenBtn"><i class="ti ti-file-text icon"></i>Open CSV</button>
-                      <button type="button" class="btn" id="startNewBtn"><i class="ti ti-file-plus icon"></i>New CSV</button>
+                      <button type="button" class="btn btn-primary" id="startFolderBtn"><i class="ti ti-folder-open icon"></i>Open folder</button>
+                      <button type="button" class="btn" id="reconnectBtn" hidden></button>
                     </div>
                     <div class="mt-3 d-flex gap-3 justify-content-center">
-                      <button type="button" class="btn btn-link btn-sm" id="sampleBtn"><i class="ti ti-flask icon"></i>Try sample data</button>
-                      <button type="button" class="btn btn-link btn-sm link-secondary" id="forgetBtn" hidden>Forget this file</button>
+                      <button type="button" class="btn btn-link btn-sm link-secondary" id="forgetBtn" hidden>Forget this folder</button>
                     </div>
                   </div>
-                  <input type="file" id="fileInput" accept=".csv,text/csv" hidden>
-                  <input type="file" id="folderInput" webkitdirectory hidden>
                   <div class="alert alert-danger mt-3 mb-0" id="startError" role="alert" hidden></div>
-                </div>
-                <div class="card-body border-top" id="folderPanel" hidden>
-                  <h3 class="card-title" id="folderTitle">Choose a CSV</h3>
-                  <div class="list-group list-group-flush mb-3" id="folderList"></div>
-                  <form id="newFileForm">
-                    <label class="form-label" for="newFileName">New CSV in this folder</label>
-                    <div class="input-group">
-                      <input class="form-control" id="newFileName" value="money.csv" required pattern="[^/\\]+\.csv" title="A file name ending in .csv">
-                      <button type="submit" class="btn"><i class="ti ti-plus icon"></i>Create</button>
-                    </div>
-                  </form>
                 </div>
               </div>
             </div>
@@ -114,11 +94,6 @@
                 <div><h4 class="alert-title">Not saved: the backup could not be made</h4><div class="text-secondary" id="saveAlertText"></div>
                   <div class="btn-list mt-2"><button type="button" class="btn btn-danger btn-sm" id="saveRetryBtn"><i class="ti ti-reload icon"></i>Try again</button></div></div></div>
               <button type="button" class="btn-close" id="saveAlertClose" aria-label="Close"></button>
-            </div>
-            <div class="alert alert-warning" id="backupsOffAlert" role="note" hidden>
-              <div class="d-flex align-items-center"><div><i class="ti ti-alert-triangle icon alert-icon"></i></div>
-                <div>Backups are off — use Open folder to turn them on.</div>
-                <div class="ms-auto"><button type="button" class="btn btn-warning btn-sm" id="backupsOnBtn"><i class="ti ti-folder icon"></i>Open folder</button></div></div>
             </div>
             <div class="card mb-3">
               <div class="card-header">
@@ -190,8 +165,9 @@
   <div class="modal modal-blur fade" id="entryModal" tabindex="-1" aria-labelledby="entryTitle" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered" role="document">
       <form class="modal-content" id="entryForm" novalidate>
+        <div class="modal-status bg-success" id="entryStatus"></div>
         <div class="modal-header">
-          <h5 class="modal-title" id="entryTitle">Add entry</h5>
+          <h5 class="modal-title"><i class="ti ti-arrow-down-left icon text-success me-2" id="entryIcon"></i><span id="entryTitle">Add entry</span></h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
         <div class="modal-body">
@@ -200,10 +176,13 @@
           </div>
           <div class="mb-3">
             <div class="form-label">Type</div>
-            <div class="form-selectgroup w-100">
-              <label class="form-selectgroup-item flex-fill"><input type="radio" name="type" value="in" class="form-selectgroup-input" checked><span class="form-selectgroup-label"><i class="ti ti-arrow-down-left icon text-success me-1"></i>Money in</span></label>
-              <label class="form-selectgroup-item flex-fill"><input type="radio" name="type" value="out" class="form-selectgroup-input"><span class="form-selectgroup-label"><i class="ti ti-arrow-up-right icon text-danger me-1"></i>Money out</span></label>
-              <label class="form-selectgroup-item flex-fill"><input type="radio" name="type" value="transfer" class="form-selectgroup-input"><span class="form-selectgroup-label"><i class="ti ti-arrows-exchange icon text-primary me-1"></i>Transfer</span></label>
+            <div class="btn-group w-100" role="group" aria-label="Type">
+              <input type="radio" class="btn-check" name="type" value="in" id="typeIn" autocomplete="off" checked>
+              <label class="btn btn-outline-success" for="typeIn"><i class="ti ti-arrow-down-left icon"></i>Money in</label>
+              <input type="radio" class="btn-check" name="type" value="out" id="typeOut" autocomplete="off">
+              <label class="btn btn-outline-danger" for="typeOut"><i class="ti ti-arrow-up-right icon"></i>Money out</label>
+              <input type="radio" class="btn-check" name="type" value="transfer" id="typeTransfer" autocomplete="off">
+              <label class="btn btn-outline-primary" for="typeTransfer"><i class="ti ti-arrows-exchange icon"></i>Transfer</label>
             </div>
           </div>
           <div id="normalFields">
@@ -241,7 +220,7 @@
               <label class="form-label required" for="eAmount">Amount</label>
               <div class="input-group has-validation">
                 <span class="input-group-text">₹</span>
-                <input class="form-control" id="eAmount" name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00">
+                <input type="text" class="form-control" id="eAmount" name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00">
                 <div class="invalid-feedback" data-for="amount"></div>
               </div>
             </div>
@@ -281,6 +260,27 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-link link-secondary" data-bs-dismiss="modal">Cancel</button>
           <button type="button" class="btn ms-auto" id="confirmOk"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- The folder has no money.csv -->
+  <div class="modal modal-blur fade" id="missingModal" tabindex="-1" aria-labelledby="missingTitle" aria-hidden="true" data-bs-backdrop="static">
+    <div class="modal-dialog modal-lg modal-dialog-centered" role="document">
+      <div class="modal-content">
+        <div class="modal-status bg-warning"></div>
+        <div class="modal-body py-4">
+          <h3 id="missingTitle">No money.csv in this folder</h3>
+          <p class="text-secondary mb-2">Folder: <strong id="missingFolder"></strong></p>
+          <p class="text-secondary mb-0">If you already have a money.csv created by this app, copy it into this folder and click <strong>Check again</strong>.
+            Otherwise, create a new empty one here.</p>
+          <div class="alert alert-warning mt-3 mb-0" id="missingAgain" role="status" hidden>Still no money.csv in this folder.</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-link link-secondary me-auto" id="missingOther"><i class="ti ti-folder icon"></i>Choose another folder</button>
+          <button type="button" class="btn" id="missingCheck"><i class="ti ti-refresh icon"></i>Check again</button>
+          <button type="button" class="btn btn-primary" id="missingCreate"><i class="ti ti-file-plus icon"></i>Create new money.csv</button>
         </div>
       </div>
     </div>

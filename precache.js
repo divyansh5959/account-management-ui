@@ -7,6 +7,7 @@ self.PRECACHE = [
   "icons/maskable-512.png",
   "icons/maskable.svg",
   "index.html",
+  "js/amount.js",
   "js/app.js",
   "js/backups.js",
   "js/csv.js",

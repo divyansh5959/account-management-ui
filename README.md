@@ -1,16 +1,36 @@
 # Hisaab: account management UI
 
-A desktop web app for tracking money in and out across your accounts, using a CSV file you keep as the database.
-Open your CSV to see totals per account and a sortable, filterable table of entries. Every entry you add, edit
-or delete is written straight back to that file. The app works offline after the first visit and can be installed
+A desktop web app for tracking money in and out across your accounts, using one CSV file, `money.csv`, in a folder
+you choose. Open the folder to see totals per account and a sortable, filterable table of entries. Every entry you
+add, edit or delete is written straight back to that file, with a backup made first. The app works offline after the first visit and can be installed
 in Chrome or Edge.
 
 **Live app:** https://divyansh5959.github.io/account-management-ui/
 
-It is built for Chrome and Edge on Windows, and also works in Chrome on macOS. It uses stock
+It needs **Google Chrome or Microsoft Edge on a computer** (built for Windows; Chrome on macOS works too). It uses stock
 [Tabler](https://tabler.io) components for the page (navbar, tabs, cards, modals, forms) and
 [AG Grid Community](https://www.ag-grid.com) with its default Quartz theme for the table. There is **no custom
 CSS**: the look comes from the two libraries' defaults. There is no build step.
+
+## Getting started
+
+1. Make a folder for your accounts, for example `Documents\Hisaab`. Keep it outside any synced or shared folder
+   you don't trust, and outside this repository.
+2. Open the app and press **Open folder**. Pick that folder, and allow the browser to edit it.
+3. The app looks for **`money.csv`** in the folder (the letter case doesn't matter) and opens it. Other files in the
+   folder are ignored.
+4. If there is no `money.csv`, a window says so and offers:
+   - **Check again**: if you already have a `money.csv` from this app (for example from another computer, or a
+     backup), copy it into the folder first, then press this.
+   - **Create new money.csv**: writes an empty one with just the header row, then opens it.
+   - **Choose another folder**.
+
+To bring an existing file from somewhere else, copy it into the folder and rename it to `money.csv` before you
+open the folder. The header shows the folder name and `money.csv`. Next time, the start screen has one
+**Reconnect** button: the browser asks for permission to the folder again, and `money.csv` opens.
+
+In other browsers (Firefox, Safari, phones), the app shows **This app needs Google Chrome or Microsoft Edge on a
+computer** and Open folder is turned off: they can't write to a file on your computer.
 
 ## The screen
 
@@ -26,7 +46,9 @@ CSS**: the look comes from the two libraries' defaults. There is no build step.
 
 ### Adding and editing entries
 
-**Add entry** (or press **N**) opens a form. Choose **Money in**, **Money out** or **Transfer**.
+**Add entry** (or press **N**) opens a form. Choose **Money in**, **Money out** or **Transfer**. A quiet colour
+cue shows which: green for in, red for out, blue for a transfer, on the selected type button, the thin strip at the
+top of the form, the icon by the title, and the Save button. Editing an entry shows its own type the same way.
 
 - **Money in / Money out**: Account, Date, Amount and Person are required; Description and Note are optional.
   The Account list has the existing accounts plus **+ New account…**. You can have up to 10 accounts, and the
@@ -35,7 +57,10 @@ CSS**: the look comes from the two libraries' defaults. There is no build step.
   optional. A transfer is saved as **two rows** that share a `transfer_id`: money out of the From account, and
   money in to the To account. Editing either row edits both, and deleting either row deletes both.
 - **Amounts** must be more than 0 and use numbers only, with at most 2 decimals (for example `1250` or
-  `1250.50`).
+  `1250.50`). The Amount field only lets you type digits and one `.`, and stops at 2 decimals. Pasting
+  `1,000` or ` 42.5 ` gives `1000` and `42.5`, but a paste that isn't an amount (such as `12.345`, `-5`, `1e3` or
+  `abc`) is refused whole and the field says why, so a number is never silently changed into another one. The
+  amount is checked again when you save.
 - **Saving** is blocked until the form is valid. Each problem is shown under its field, and the cursor moves to
   the first one. **Enter** saves and **Esc** closes the form.
 - **Editing** an entry, its date included, asks you to confirm and shows what changes (before → after).
@@ -45,28 +70,26 @@ CSS**: the look comes from the two libraries' defaults. There is no build step.
 
 **Undo** (or **Ctrl+Z**) reverts the last add, edit, delete or transfer you made since opening the file. A transfer is
 undone as one change, both rows together. It first shows what will be reverted and asks you to confirm, and then
-saves the same way any change is saved (with a backup in folder mode). The last 20 changes can be undone, one at a
-time. The list is kept in memory only: it is cleared when you open another file, restore a backup or reload the page.
+saves the same way any change is saved, with a backup first. The last 20 changes can be undone, one at a
+time. The list is kept in memory only: it is cleared when you open a folder again, restore a backup or reload the page.
 Inside a text box, Ctrl+Z is the browser's own text undo.
 
 ## Backups
 
-Backups are on when you open your CSV through **Open folder** (the browser asks for permission to edit the folder):
+Backups are always on:
 
-- **Before every save**, the app copies the CSV as it is on disk at that moment into a `backups` folder next to it,
-  named `<csv name>-YYYY-MM-DD-HHmmss.csv` (your local time), for example `money-2026-12-15-093012.csv`.
+- **Before every save**, the app copies `money.csv` as it is on disk at that moment into a `backups` folder next to
+  it, named `money-YYYY-MM-DD-HHmmss.csv` (your local time), for example `money-2026-12-15-093012.csv`.
   The `backups` folder is created the first time. Only after the copy is written does the save go ahead.
 - **If the backup can't be written** (for example, the disk is full), nothing is saved: a red alert says why,
-  your change stays on screen, and you can press **Try again** or **Download updated CSV**.
-- **The newest 20 backups of each CSV are kept**; older ones are deleted. Only files whose names match that exact
-  pattern for that CSV are ever deleted. Anything else you put in `backups` is left alone.
+  your change stays on screen, and you can press **Try again**.
+- **The newest 20 backups are kept**; older ones are deleted. Only files whose names match that exact pattern are
+  ever deleted. Anything else you put in `backups` is left alone.
 - **Backups** lists them with the time and size. **Restore** asks you to confirm, backs up the file as it is now,
   then replaces it with the backup and reloads the table.
-- Next time, one **Reconnect** button on the start screen asks for the folder permission again and reopens the file.
 
-Backups are real files in your folder. Nothing is stored in the browser. With **Open CSV** (a single file) the
-browser can't write next to the file, so a banner says **Backups are off — use Open folder to turn them on**, with
-a button that opens the folder picker.
+Backups are real files in your folder. Nothing is stored in the browser. A backup is also a full `money.csv`: to use
+one on another computer, copy it into that folder as `money.csv`.
 
 ## Privacy
 
@@ -76,24 +99,19 @@ a button that opens the folder picker.
   All the libraries are bundled in `vendor/`, and the Content-Security-Policy in `index.html` blocks requests to
   any other site.
 - The service worker that makes the app work offline **never caches or intercepts CSV files**.
-- To reopen your file in one click, the browser keeps a *handle* to it in this site's IndexedDB on your computer.
-  The handle is a pointer to the file, not a copy of your data. **Forget this file** on the start screen removes it.
+- To reconnect in one click, the browser keeps a *handle* to the folder in this site's IndexedDB on your computer.
+  The handle is a pointer to the folder, not a copy of your data. **Forget this folder** on the start screen removes it.
 - The only other things the app stores are your light or dark theme choice and the name of the account you last
   used, in `localStorage`.
 - This repository ignores every `*.csv` except `sample.csv`, which holds made-up data only.
   Keep your real file outside the repository folder anyway.
 
-## Browser support
-
-| Browser | How it works |
-|---|---|
-| Edge, Chrome (Windows, macOS) | **Live file.** Open a CSV or a folder, and every change is saved to the file. Next time, one button (**Reopen** for a file, **Reconnect** for a folder) opens the same file again. |
-| Firefox, Safari | **Copy mode.** A small banner explains it: open the CSV, make your changes, then press **Download updated CSV** and replace your old file. The page warns you before you leave if you have changes you haven't downloaded. |
+## Editing the file elsewhere
 
 If the file changes on disk while it is open here (for example, you edited it in Excel), the next save asks
 whether to overwrite it or reload it. **Close the file in Excel before you edit it here.** Excel locks open files on
-Windows, so the save would fail. If a save does fail, the app tells you and offers **Download updated CSV**, so
-nothing is lost.
+Windows, so the save would fail. If a save does fail, the app tells you, keeps your change on screen, and saves it
+with your next change.
 
 ## Offline use and installing
 
@@ -102,7 +120,7 @@ Chrome or Edge address bar or browser menu. The installed app opens in its own w
 handle, and works offline in the same way.
 
 When a new version is published, the app downloads it in the background and shows
-**Update available: v1.1.1 → v1.2.0** with a **Reload** button. It never reloads by itself, so it never
+**Update available: v1.2.0 → v1.3.0** with a **Reload** button. It never reloads by itself, so it never
 interrupts an edit in progress.
 
 ## CSV format
@@ -148,15 +166,10 @@ A file needs a `date` column and at least one of `in` / `out`. Balance is the su
 
 Saving writes the standard header row and ISO dates, so the first save may reformat those two things.
 
-## Folders
-
-**Open folder** lists the CSV files in a folder so you can pick one. It can also create a new CSV with just the
-header row, and it won't overwrite a file that already exists. **New CSV** creates a new file wherever you choose.
-
 ## Releasing a new version
 
-1. Change `APP_VERSION` in [`js/version.js`](js/version.js), for example from `1.2.0` to `1.2.1`.
-   This is the only place the version is set; the service worker's cache name (`amui-v1.2.0`) comes from it.
+1. Change `APP_VERSION` in [`js/version.js`](js/version.js), for example from `1.3.0` to `1.3.1`.
+   This is the only place the version is set; the service worker's cache name (`amui-v1.3.0`) comes from it.
 2. If you added, removed or renamed app files, run `npm run precache` to refresh `precache.js`.
    (`npm test` fails if the list is out of date.)
 3. Commit and push to `main`. GitHub Pages publishes the change, and any open copies of the app show
@@ -187,14 +200,17 @@ Node's built-in test runner covers:
 - **Accounts:** the `account` column, the Personal default for v1.0.0 files, and the 10-account limit.
 - **The Add/Edit form's rules** (required fields, amounts) and **transfers:** creating, editing and deleting both rows together, and a transfer with one side missing.
 - **The service worker's precache list.**
+- **The Amount field:** what typing keeps, and which pastes are cleaned or refused.
 - **Backups:** file names, which old backups rotation deletes (and that it never touches other files).
 - **Undo:** push, pop, the 20-step limit, clear, and undoing a transfer as both rows.
 - **No custom CSS:** no style blocks, style attributes or own stylesheets.
 
 There are no dependencies to install. GitHub Actions runs the same tests on every push.
 
-`npm run e2e` drives the app in headless Chromium (backups before saves, rotation, restore, a failed backup, undo,
-the single-file banner, Reconnect, offline use and the update prompt). The file and folder pickers are simulated.
+`npm run e2e` drives the app in headless Chromium (opening a folder with or without `money.csv`, Check again,
+Create new, backups before saves, rotation, restore, a failed backup, undo, the Amount field, the type cue, the
+unsupported-browser alert, Reconnect, offline use and the update prompt). `E2E_URL=<url>` runs it against a deployed
+copy instead. The file and folder pickers are simulated.
 It needs `playwright-core` and a Chromium, which this repo doesn't install:
 
 ```sh
@@ -204,16 +220,17 @@ PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core CHROME=/path/to/chrome npm
 ## Files
 
 - `index.html`: the page, in stock Tabler markup.
-- `js/app.js`: the interface (tabs, totals, filters, the grid, the Add/Edit form, saving, backups, undo).
+- `js/app.js`: the interface (opening the folder, tabs, totals, filters, the grid, the Add/Edit form, saving, backups, undo).
+- `js/amount.js`: what the Amount field accepts.
 - `js/csv.js`: CSV reading, column mapping and writing.
 - `js/ledger.js`: totals, filters, accounts, form validation and transfers.
-- `js/storage.js`: file access, the saved file handle, backups, and the download fallback.
+- `js/storage.js`: folder and file access, the saved folder handle, and backups.
 - `js/backups.js`: backup names and which backups to keep.
 - `js/undo.js`: the undo list.
 - `js/pwa.js`, `sw.js`, `precache.js`, `manifest.webmanifest`, `icons/`: offline support, installing and updates.
 - `js/version.js`: the app version.
 - `vendor/`: pinned copies of the libraries, with their licences.
-- `sample.csv`: made-up data for trying the app.
+- `sample.csv`: made-up data, used by the tests. To try the app with it, copy it into a folder as `money.csv`.
 
 ## Licences
 

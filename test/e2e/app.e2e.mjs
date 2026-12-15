@@ -46,7 +46,7 @@ before(async () => {
 after(async () => { await browser?.close(); if (server.listening) server.close(); rmSync(root, { recursive: true, force: true }); });
 
 /** A fresh browser profile with a simulated user folder holding `files`. */
-async function open(files = { 'sample.csv': SAMPLE }) {
+async function open(files = { 'money.csv': SAMPLE }, { noFS = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   await ctx.addInitScript((files) => {
     const folder = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('My ledger', { create: true });
@@ -63,12 +63,15 @@ async function open(files = { 'sample.csv': SAMPLE }) {
       localStorage.setItem('e2e.seeded', '1');
     };
     window.showDirectoryPicker = async () => { await window.__seed(); return folder(); };
-    window.showOpenFilePicker = async () => { await window.__seed(); return [await (await folder()).getFileHandle(window.__pick || 'sample.csv')]; };
     const sub = async (path) => { let d = await folder(); for (const p of path.split('/').filter(Boolean)) d = await d.getDirectoryHandle(p); return d; };
     window.__read = async (path) => {
       const parts = path.split('/');
       const f = await (await (await sub(parts.slice(0, -1).join('/'))).getFileHandle(parts.at(-1))).getFile();
       return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await f.arrayBuffer()); // keeps the BOM, so bytes compare exactly
+    };
+    window.__write = async (name, text) => {
+      const w = await (await (await folder()).getFileHandle(name, { create: true })).createWritable();
+      await w.write(text); await w.close();
     };
     window.__list = async (path) => {
       const d = await sub(path).catch(() => null);
@@ -84,6 +87,7 @@ async function open(files = { 'sample.csv': SAMPLE }) {
       return real.call(this, name, opts);
     };
   }, files);
+  if (noFS) await ctx.addInitScript(() => { delete window.showDirectoryPicker; delete window.showOpenFilePicker; delete window.showSaveFilePicker; });
   const page = await ctx.newPage();
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
@@ -91,23 +95,22 @@ async function open(files = { 'sample.csv': SAMPLE }) {
   return { ctx, page };
 }
 
-const read = (page, path = 'sample.csv') => page.evaluate((p) => window.__read(p), path);
-const backups = async (page) => ((await page.evaluate(() => window.__list('backups'))) ?? []).filter((n) => n.startsWith('sample-'));
+const read = (page, path = 'money.csv') => page.evaluate((p) => window.__read(p), path);
+const backups = async (page) => ((await page.evaluate(() => window.__list('backups'))) ?? []).filter((n) => n.startsWith('money-'));
 const idle = (page) => page.waitForFunction(() => !document.querySelector('.modal.show, .modal.fade.show, .modal-backdrop'));
 async function saved(page) {
   await page.waitForFunction(() => /Saved|Restored|Not saved/.test(document.getElementById('saveState').textContent));
 }
 
-async function openFolder(page, name = 'sample.csv') {
-  await page.click('#openFolderBtn');
-  await page.click(`#folderList button:has-text("${name}")`);
+async function openFolder(page) {
+  await page.click('#startFolderBtn');
   await page.waitForSelector('#ledger:not([hidden])');
 }
 
 async function addEntry(page, { desc, amount = '100', person = 'E2E', type = 'in' }) {
   await page.click('#addBtn');
   await page.waitForSelector('#entryModal.show');
-  await page.check(`#entryForm input[name="type"][value="${type}"]`, { force: true });
+  await page.click(`#entryForm label[for="type${type[0].toUpperCase() + type.slice(1)}"]`);
   if (type === 'transfer') {
     await page.selectOption('#eFrom', 'Personal');
     await page.selectOption('#eTo', 'Savings');
@@ -143,14 +146,15 @@ async function shot(page, name) {
 test('folder mode: a backup equal to the file before the save is made before every save', async () => {
   const { ctx, page } = await open();
   await openFolder(page);
-  assert.equal(await page.isHidden('#backupsOffAlert'), true);
   assert.equal(await page.isVisible('#backupsBtn'), true);
   assert.equal(await page.isDisabled('#undoBtn'), true);
+  assert.equal(await page.textContent('#folderName'), 'My ledger');
+  assert.match(await page.textContent('#fileStatus'), /money\.csv/);
   const before = await read(page);
   assert.deepEqual(await page.evaluate(() => window.__list('backups')), null); // created on first save
   await addEntry(page, { desc: 'E2E first' });
   const [b1] = await backups(page);
-  assert.match(b1, /^sample-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/);
+  assert.match(b1, /^money-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/);
   assert.equal(await read(page, `backups/${b1}`), before);
   const afterFirst = await read(page);
   assert.ok(afterFirst.includes('E2E first'));
@@ -160,26 +164,26 @@ test('folder mode: a backup equal to the file before the save is made before eve
   assert.equal(await read(page, `backups/${list[1]}`), afterFirst);
   assert.deepEqual(page.errors, []);
   await page.fill('#fSearch', '');
-  await shot(page, 'v1.2.0-main-light.png');
+  await shot(page, 'v1.3.0-main-light.png');
   await page.click('#themeBtn');
   await page.waitForTimeout(300);
-  await shot(page, 'v1.2.0-main-dark.png');
+  await shot(page, 'v1.3.0-main-dark.png');
   await ctx.close();
 });
 
 test('rotation: the 21st save deletes the oldest backup and nothing else', async () => {
-  const decoys = { 'backups/notes.txt': 'x', 'backups/other-2026-01-01-000000.csv': 'x', 'backups/sample-2026-01-01-000000.csv.bak': 'x', 'backups/sample-notes.csv': 'x' };
-  const { ctx, page } = await open({ 'sample.csv': SAMPLE, ...decoys });
+  const decoys = { 'backups/notes.txt': 'x', 'backups/other-2026-01-01-000000.csv': 'x', 'backups/money-2026-01-01-000000.csv.bak': 'x', 'backups/money-notes.csv': 'x' };
+  const { ctx, page } = await open({ 'money.csv': SAMPLE, ...decoys });
   await openFolder(page);
   const original = await read(page);
   for (let i = 1; i <= 20; i++) await addEntry(page, { desc: `R${i}` });
   let list = await backups(page);
-  assert.equal(list.filter((n) => /^sample-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/.test(n)).length, 20);
+  assert.equal(list.filter((n) => /^money-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/.test(n)).length, 20);
   const oldest = list.filter((n) => /\d{6}\.csv$/.test(n))[0];
   assert.equal(await read(page, `backups/${oldest}`), original);
   await addEntry(page, { desc: 'R21' });
   const all = await page.evaluate(() => window.__list('backups'));
-  list = all.filter((n) => /^sample-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/.test(n));
+  list = all.filter((n) => /^money-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/.test(n));
   assert.equal(list.length, 20);
   assert.ok(!list.includes(oldest), 'the oldest backup is deleted');
   for (const d of Object.keys(decoys)) assert.ok(all.includes(d.slice('backups/'.length)), `${d} is kept`);
@@ -198,7 +202,7 @@ test('restore: backs up the current file, then replaces it and reloads the grid'
   await page.waitForSelector('#backupsModal.show');
   assert.equal(await page.locator('#backupsList tr').count(), 2);
   await page.waitForTimeout(300);
-  await shot(page, 'v1.2.0-backups-modal.png');
+  await shot(page, 'v1.3.0-backups-modal.png');
   await page.locator('#backupsList tr').last().locator('button:has-text("Restore")').click(); // the oldest: the file as opened
   await confirm(page, /Restore this backup\?/);
   await page.waitForFunction(() => /Restored/.test(document.getElementById('saveState').textContent));
@@ -281,29 +285,7 @@ test('undo: add, edit, delete and transfer, each through the save path', async (
 
   await addEntry(page, { desc: 'Before another file' });
   await page.click('#openFolderBtn');
-  await page.click('#folderList button:has-text("sample.csv")');
-  await page.waitForSelector('#ledger:not([hidden])');
-  assert.equal(await page.isDisabled('#undoBtn'), true, 'opening a file clears undo');
-  await ctx.close();
-});
-
-test('single-file mode: banner says backups are off, saves make no backups, and its button opens the folder picker', async () => {
-  const { ctx, page } = await open();
-  await page.click('#startOpenBtn');
-  await page.waitForSelector('#ledger:not([hidden])');
-  assert.equal(await page.isVisible('#backupsOffAlert'), true);
-  assert.match(await page.textContent('#backupsOffAlert'), /Backups are off — use Open folder to turn them on/);
-  assert.equal(await page.isHidden('#backupsBtn'), true);
-  await addEntry(page, { desc: 'Single file' });
-  assert.ok((await read(page)).includes('Single file'));
-  assert.equal(await page.evaluate(() => window.__list('backups')), null);
-  await shot(page, 'v1.2.0-single-file-banner.png');
-  await page.click('#backupsOnBtn');
-  await page.waitForSelector('#folderPanel:not([hidden])');
-  await page.click('#folderList button:has-text("sample.csv")');
-  await page.waitForSelector('#ledger:not([hidden])');
-  assert.equal(await page.isHidden('#backupsOffAlert'), true);
-  assert.equal(await page.isVisible('#backupsBtn'), true);
+  await page.waitForFunction(() => document.getElementById('undoBtn').disabled, null, { timeout: 5000 }); // opening the folder again clears undo
   await ctx.close();
 });
 
@@ -312,7 +294,7 @@ test('folder mode reopens with one Reconnect button', async () => {
   await openFolder(page);
   await page.reload();
   await page.waitForSelector('#reconnectBtn:not([hidden])');
-  assert.match(await page.textContent('#reconnectBtn'), /^Reconnect sample\.csv$/);
+  assert.match(await page.textContent('#reconnectBtn'), /^Reconnect My ledger$/);
   await page.click('#reconnectBtn');
   await page.waitForSelector('#ledger:not([hidden])');
   assert.equal(await page.isVisible('#backupsBtn'), true);
@@ -326,7 +308,7 @@ test('offline: the app reloads without a network and still saves with a backup; 
   assert.equal(await page.evaluate(() => !!navigator.serviceWorker.controller), true);
   await ctx.setOffline(true);
   await page.reload();
-  assert.equal(await page.textContent('#appVersion'), 'v1.2.0');
+  assert.equal(await page.textContent('#appVersion'), 'v1.3.0');
   assert.equal(await page.textContent('#offlineState'), 'Offline.');
   await openFolder(page);
   await addEntry(page, { desc: 'Offline save' });
@@ -337,12 +319,161 @@ test('offline: the app reloads without a network and still saves with a backup; 
 
   const vfile = join(root, 'js/version.js');
   const v = readFileSync(vfile, 'utf8');
-  writeFileSync(vfile, v.replace("'1.2.0'", "'1.2.1'"));
+  writeFileSync(vfile, v.replace("'1.3.0'", "'1.3.1'"));
   try {
     await page.reload();
     await page.waitForSelector('#updateToast.show', { timeout: 15000 });
-    assert.match(await page.textContent('#updateText'), /v1\.2\.0 → v1\.2\.1/);
+    assert.match(await page.textContent('#updateText'), /v1\.3\.0 → v1\.3\.1/);
   } finally { writeFileSync(vfile, v); }
   assert.deepEqual(page.errors, []);
+  await ctx.close();
+});
+
+test('start: Open folder is the only way in; no Open CSV / New CSV / download / sample controls', async () => {
+  const { ctx, page } = await open();
+  await page.waitForSelector('#startFolderBtn');
+  assert.match(await page.getAttribute('#startFolderBtn', 'class'), /\bbtn-primary\b/);
+  const html = await page.content();
+  for (const gone of ['openFileBtn', 'startOpenBtn', 'newBtn', 'startNewBtn', 'downloadBtn', 'fileInput', 'folderInput', 'sampleBtn', 'backupsOffAlert', 'folderList']) {
+    assert.equal(await page.locator(`#${gone}`).count(), 0, `#${gone} is gone`);
+  }
+  assert.doesNotMatch(html, /Open CSV|New CSV|Download updated CSV/);
+  assert.equal(await page.isHidden('#unsupportedAlert'), true);
+  await shot(page, 'v1.3.0-empty.png');
+  await ctx.close();
+});
+
+test('a folder with Money.CSV (other case) and other CSVs opens that file and ignores the rest', async () => {
+  const { ctx, page } = await open({ 'Money.CSV': SAMPLE, 'other.csv': 'account,date,in\r\nX,2026-01-01,1\r\n' });
+  await openFolder(page);
+  assert.match(await page.textContent('#rowCount'), /of 25 entries/);
+  await addEntry(page, { desc: 'Case' });
+  const names = await page.evaluate(() => window.__list(''));
+  assert.ok(names.includes('Money.CSV') && !names.includes('money.csv'), 'writes go to the file that is there');
+  assert.match((await backups(page))[0], /^money-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/);
+  await ctx.close();
+});
+
+test('no money.csv: the modal offers Check again, Create new and Choose another folder', async () => {
+  const { ctx, page } = await open({ 'notes.csv': 'a,b\r\n' });
+  await page.click('#startFolderBtn');
+  await page.waitForSelector('#missingModal.show');
+  assert.match(await page.textContent('#missingModal'), /No money\.csv in this folder[\s\S]*copy it into this folder and click Check again[\s\S]*create a new empty one here/);
+  assert.equal(await page.textContent('#missingFolder'), 'My ledger');
+  await page.waitForTimeout(300);
+  await shot(page, 'v1.3.0-no-money-csv-modal.png');
+  await page.click('#missingCheck');
+  await page.waitForSelector('#missingAgain:not([hidden])');
+  assert.equal(await page.isVisible('#missingModal'), true);
+  // copy an existing file in, then Check again opens it
+  await page.evaluate((t) => window.__write('money.csv', t), SAMPLE);
+  await page.click('#missingCheck');
+  await page.waitForSelector('#ledger:not([hidden])');
+  await idle(page);
+  assert.match(await page.textContent('#rowCount'), /of 25 entries/);
+  await ctx.close();
+});
+
+test('no money.csv: Create new writes the header with BOM and CRLF, then opens it', async () => {
+  const { ctx, page } = await open({ 'notes.txt': 'x' });
+  await page.click('#startFolderBtn');
+  await page.waitForSelector('#missingModal.show');
+  await page.click('#missingCreate');
+  await page.waitForSelector('#ledger:not([hidden])');
+  await idle(page);
+  assert.equal(await read(page), '﻿account,date,description,person,in,out,note,transfer_id\r\n');
+  assert.match(await page.textContent('#rowCount'), /Showing 0 of 0/);
+  await addEntry(page, { desc: 'First entry' });
+  assert.ok((await read(page)).includes('First entry'));
+  await ctx.close();
+});
+
+test('no money.csv: Choose another folder opens the picker again', async () => {
+  const { ctx, page } = await open({ 'notes.txt': 'x' });
+  await page.click('#startFolderBtn');
+  await page.waitForSelector('#missingModal.show');
+  await page.evaluate((t) => window.__write('money.csv', t), SAMPLE); // the "other" folder (same simulated one) now has it
+  await page.click('#missingOther');
+  await page.waitForSelector('#ledger:not([hidden])');
+  await ctx.close();
+});
+
+test('unsupported browser: an alert, and Open folder is disabled', async () => {
+  const { ctx, page } = await open(undefined, { noFS: true });
+  await page.waitForSelector('#unsupportedAlert:not([hidden])');
+  assert.match(await page.textContent('#unsupportedAlert'), /This app needs Google Chrome or Microsoft Edge on a computer/);
+  assert.equal(await page.isDisabled('#startFolderBtn'), true);
+  assert.equal(await page.isDisabled('#openFolderBtn'), true);
+  assert.deepEqual(page.errors, []);
+  await ctx.close();
+});
+
+test('amount field: letters and extra dots or decimals are blocked while typing; bad pastes are refused whole', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await page.click('#addBtn');
+  await page.waitForSelector('#entryModal.show');
+  assert.equal(await page.getAttribute('#eAmount', 'type'), 'text');
+  assert.equal(await page.getAttribute('#eAmount', 'inputmode'), 'decimal');
+  await page.click('#eAmount');
+  await page.keyboard.type('abc');
+  assert.equal(await page.inputValue('#eAmount'), '', 'letters do nothing');
+  await page.keyboard.type('1e2-+3.4.56');
+  assert.equal(await page.inputValue('#eAmount'), '123.45');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Home');
+  await page.keyboard.type('9');
+  assert.equal(await page.inputValue('#eAmount'), '9123.4', 'editing keys still work');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Delete');
+  const paste = (text) => page.evaluate((t) => {
+    const el = document.getElementById('eAmount');
+    const dt = new DataTransfer();
+    dt.setData('text/plain', t);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    return el.value;
+  }, text);
+  assert.equal(await paste('12.345'), '', '12.345 is refused');
+  assert.equal(await page.isVisible('#eAmount.is-invalid'), true);
+  for (const bad of ['abc', '-5', '1e3']) assert.equal(await paste(bad), '', bad);
+  assert.equal(await paste('1,000'), '1000');
+  await page.fill('#eAmount', '');
+  assert.equal(await paste('  42.5 '), '42.5');
+  await page.click('#entryForm .btn-close');
+  await idle(page);
+  await ctx.close();
+});
+
+test('the Add/Edit modal has a quiet type cue in stock Tabler classes', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await page.click('#addBtn');
+  await page.waitForSelector('#entryModal.show');
+  const cue = () => page.evaluate(() => ({
+    status: document.getElementById('entryStatus').className,
+    icon: document.getElementById('entryIcon').className,
+    save: document.getElementById('entrySave').className,
+    labels: [...document.querySelectorAll('#entryForm .btn-group label')].map((l) => l.className),
+  }));
+  const expect = { in: ['success', 'arrow-down-left'], out: ['danger', 'arrow-up-right'], transfer: ['primary', 'arrows-exchange'] };
+  for (const [type, [color, iconName]] of Object.entries(expect)) {
+    await page.click(`#entryForm label[for="type${type[0].toUpperCase() + type.slice(1)}"]`);
+    const c = await cue();
+    assert.equal(c.status, `modal-status bg-${color}`, type);
+    assert.equal(c.icon, `ti ti-${iconName} icon text-${color} me-2`, type);
+    assert.equal(c.save, `btn btn-${color} ms-auto`, type);
+    assert.deepEqual(c.labels, ['btn btn-outline-success', 'btn btn-outline-danger', 'btn btn-outline-primary']);
+    assert.equal(await page.isChecked(`#type${type[0].toUpperCase() + type.slice(1)}`), true);
+    await page.waitForTimeout(250);
+    await shot(page, `v1.3.0-modal-${type}.png`);
+  }
+  await page.click('#entryForm .btn-close');
+  await idle(page);
+  // Edit opens with the row's type: a money-out row
+  await page.fill('#fSearch', 'Rent');
+  await page.waitForTimeout(200);
+  await page.dblclick('#grid .ag-row >> nth=0');
+  await page.waitForSelector('#entryModal.show');
+  assert.equal((await cue()).status, 'modal-status bg-danger');
   await ctx.close();
 });

@@ -1,12 +1,14 @@
 // The interface. Stock Tabler markup and components (window.tabler) and AG Grid's default Quartz theme (window.agGrid).
 // Data logic lives in csv.js / ledger.js (pure, unit tested) and file access in storage.js.
 import { readLedger, writeLedger, TEMPLATE_CSV } from './csv.js';
+import { guardAmount } from './amount.js';
 import {
   tabTotals, matches, people, accounts, pairedTransfers, isOrphanTransfer, validateEntry, entryRecords, entryRows,
   entryForm, replaceEntry, removeEntry, entryChanges, entryAccount, MAX_ACCOUNTS, NEW_ACCOUNT,
 } from './ledger.js';
 import * as fs from './storage.js';
 import { KEEP_BACKUPS, BACKUP_DIR } from './backups.js';
+import { MONEY_CSV } from './storage.js';
 import { createUndo, undoStep, UNDO_LIMIT } from './undo.js';
 import { initPWA } from './pwa.js';
 
@@ -15,7 +17,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   records: [],
   extras: [],
-  // { kind: 'file', handle, name, lastModified, dir? } | { kind: 'memory', name }. `dir` is set in folder mode, which makes backups.
+  // { handle, name: 'money.csv', lastModified, dir }: money.csv in the folder you picked.
   source: null,
   dirty: false,
   saving: Promise.resolve(),
@@ -81,7 +83,8 @@ function confirmModal({ title, body, ok, danger = false }) {
   });
 }
 
-// ---------- opening files ----------
+// ---------- opening the folder ----------
+// The app works on one file, money.csv, in a folder you pick. Other files in the folder are ignored.
 function showError(msg) {
   $('startError').textContent = msg;
   $('startError').hidden = !msg;
@@ -90,7 +93,7 @@ function showError(msg) {
 function load(text, source) {
   const parsed = readLedger(text);
   if (parsed.missing.length && parsed.records.length) {
-    throw new Error(`This CSV has no ${parsed.missing.join(' or ')} column. Expected columns: account, date, description, person, in, out, note, transfer_id.`);
+    throw new Error(`${MONEY_CSV} has no ${parsed.missing.join(' or ')} column. Expected columns: account, date, description, person, in, out, note, transfer_id.`);
   }
   Object.assign(state, { records: parsed.records, extras: parsed.extras, source, dirty: false, tab: '' });
   showError('');
@@ -101,96 +104,66 @@ function load(text, source) {
   $('filters').reset();
   undo.clear();
   updateUndo();
-  const folderMode = source.kind === 'file' && !!source.dir;
-  $('backupsBtn').hidden = !folderMode;
-  $('backupsOffAlert').hidden = source.kind !== 'file' || folderMode;
   $('saveAlert').hidden = true;
   render();
-  setSaveState(source.kind === 'file' ? 'Saved' : 'Not saved to a file yet', source.kind === 'file' ? 'ok' : '');
+  setSaveState('Saved', 'ok');
 }
 
-async function openHandle(handle, dir = null) {
-  if (dir && !(await fs.ensurePermission(dir))) throw new Error('Permission to edit the folder was not given.');
-  if (!(await fs.ensurePermission(handle))) throw new Error('Permission to edit the file was not given.');
-  const { text, lastModified, name } = await fs.readHandle(handle);
-  load(text, { kind: 'file', handle, name, lastModified, dir });
-  await fs.remember(dir ? { kind: 'folder', handle: dir, file: name } : { kind: 'file', handle });
+/** Open money.csv in `dir`, or ask what to do when the folder has none. */
+async function openFolder(dir) {
+  if (!(await fs.ensurePermission(dir))) throw new Error('Permission to edit the folder was not given.');
+  state.dir = dir;
+  const handle = await fs.findMoneyCSV(dir);
+  if (!handle) { showMissing(dir); return; }
+  const { text, lastModified } = await fs.readHandle(handle);
+  load(text, { handle, name: MONEY_CSV, lastModified, dir });
+  await fs.remember({ kind: 'folder', handle: dir });
 }
+
+const pickAndOpen = async () => { const dir = await fs.pickFolder(); if (showStart()) await openFolder(dir); };
 
 const guard = (fn) => async (...a) => {
   try { await fn(...a); }
   catch (e) { if (e?.name !== 'AbortError') { showStart(true); showError(e?.message || String(e)); } }
 };
 
-/** Back to the start screen (to pick another file). Returns false if the user chose to stay. */
+function showMissing(dir, again = false) {
+  showStart(true);
+  $('missingFolder').textContent = dir.name;
+  $('missingAgain').hidden = !again;
+  if (!$('missingModal').classList.contains('show')) modal('missingModal').show();
+}
+
+/** Back to the start screen. Returns false if the user chose to stay. */
 function showStart(force = false) {
-  if (!force && state.dirty && !confirm('You have changes that are not downloaded yet. Leave them?')) return false;
+  if (!force && state.dirty && !confirm('Your last change is not saved to money.csv yet. Leave it?')) return false;
   state.dirty = false;
-  for (const id of ['ledger', 'pageHeader', 'fileStatus', 'downloadBtn']) $(id).hidden = true;
+  for (const id of ['ledger', 'pageHeader', 'fileStatus']) $(id).hidden = true;
   $('start').hidden = false;
   return true;
 }
 
-function folderItem(label, onclick) {
-  return h('button', { type: 'button', class: 'list-group-item list-group-item-action', onclick }, icon('file-spreadsheet', 'text-green me-2'), label);
-}
-
-async function showFolder(dir) {
-  state.dir = dir;
-  const files = await fs.listCSVs(dir);
-  $('folderTitle').textContent = files.length ? `CSV files in ${dir.name}` : `No CSV files in ${dir.name} yet`;
-  $('folderList').replaceChildren(...files.map((f) => folderItem(f.name, guard(() => openHandle(f, dir)))));
-  $('folderPanel').hidden = false;
-  $('newFileForm').hidden = false;
-}
-
-function showFallbackFolder(fileList) {
-  const files = [...fileList].filter((f) => /\.csv$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name));
-  $('folderTitle').textContent = files.length ? 'CSV files in that folder' : 'No CSV files in that folder';
-  $('folderList').replaceChildren(...files.map((f) => folderItem(f.webkitRelativePath || f.name, guard(async () => {
-    const { text, name } = await fs.readUpload(f);
-    load(text, { kind: 'memory', name });
-  }))));
-  $('folderPanel').hidden = false;
-  $('newFileForm').hidden = true;
-}
-
 async function initReconnect() {
-  if (!fs.hasFS) return;
   const saved = await fs.recall();
-  if (!saved?.handle) return;
-  // Folder mode: one Reconnect button. The browser asks again for permission to the folder, then the file opens.
-  $('reconnectBtn').replaceChildren(icon('plug-connected'), saved.kind === 'folder' ? `Reconnect ${saved.file}` : `Reopen ${saved.handle.name}`);
-  $('reconnectBtn').title = saved.kind === 'folder' ? `Open ${saved.file} in the ${saved.handle.name} folder again, with backups` : '';
-  $('reconnectBtn').onclick = guard(async () => {
-    if (saved.kind === 'folder') {
-      if (!(await fs.ensurePermission(saved.handle))) throw new Error('Permission to the folder was not given.');
-      const fh = await saved.handle.getFileHandle(saved.file).catch(() => null);
-      if (fh) await openHandle(fh, saved.handle); else await showFolder(saved.handle);
-    } else {
-      await openHandle(saved.handle);
-    }
-  });
+  if (saved?.kind !== 'folder' || !saved.handle) return; // a single file remembered by v1.2 or older is not reopened
+  // One Reconnect button: the browser asks again for permission to the folder, then money.csv opens.
+  $('reconnectBtn').replaceChildren(icon('plug-connected'), `Reconnect ${saved.handle.name}`);
+  $('reconnectBtn').title = `Open ${MONEY_CSV} in the ${saved.handle.name} folder again`;
+  $('reconnectBtn').onclick = guard(() => openFolder(saved.handle));
   $('reconnectBtn').hidden = false;
   $('forgetBtn').hidden = false;
 }
 
 // ---------- saving ----------
 function setSaveState(text, kind = '') {
-  $('fileName').textContent = state.source?.name ?? '';
+  $('folderName').textContent = state.source?.dir.name ?? '';
   $('saveState').replaceChildren(
     kind === 'ok' ? icon('check', 'text-green') : kind === 'busy' ? icon('loader-2') : kind ? icon('alert-triangle', 'text-yellow') : '',
     ' ', text);
-  $('downloadBtn').hidden = state.source?.kind !== 'memory' && kind !== 'err';
 }
 
 function persist() {
   const text = writeLedger(state.records, state.extras);
-  if (state.source.kind !== 'file') {
-    state.dirty = true;
-    setSaveState('Not saved: download the updated CSV to keep your changes', 'warn');
-    return;
-  }
   setSaveState('Saving…', 'busy');
   state.saving = state.saving.then(async () => {
     const src = state.source;
@@ -210,29 +183,28 @@ function persist() {
       setSaveState('Saved', 'ok');
     } catch (e) {
       state.dirty = true;
-      setSaveState(`Not saved (${e.message}). Close the file in Excel and try again, or download a copy.`, 'err');
+      setSaveState(`Not saved (${e.message}). Close the file in Excel, then make the change again.`, 'err');
     }
   });
 }
 
-/** Folder mode: copy the file as it is on disk into backups/ before it is written. False (and nothing is saved) if that fails. */
+/** Copy the file as it is on disk into backups/ before it is written. False (and nothing is saved) if that fails. */
 async function backupFirst(src) {
-  if (!src.dir) return true;
   try {
-    await fs.backupNow(src.dir, src.handle);
+    await fs.backupNow(src.dir, src.handle, src.name);
     $('saveAlert').hidden = true;
     return true;
   } catch (e) {
     state.dirty = true;
     $('saveAlertText').textContent = `${e?.message || e}. Nothing was written to ${src.name}, so the file is as it was before this change. `
-      + `Your change is still shown here: press Try again, or Download updated CSV to keep a copy.`;
+      + `Your change is still shown here: press Try again once the problem is fixed.`;
     $('saveAlert').hidden = false;
     setSaveState('Not saved: the backup failed', 'err');
     return false;
   }
 }
 
-// ---------- backups (folder mode) ----------
+// ---------- backups ----------
 const kb = new Intl.NumberFormat('en-IN', { style: 'unit', unit: 'kilobyte', maximumFractionDigits: 1 });
 const fmtSize = (bytes) => (bytes < 1024 ? `${bytes} bytes` : kb.format(bytes / 1024));
 const fmtTime = (d) => d.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -271,7 +243,7 @@ function restoreBackup(b) {
       try {
         // Read the backup before backing up the current file: making that backup may rotate this one away.
         const bytes = await (await b.handle.getFile()).arrayBuffer();
-        try { await fs.backupNow(src.dir, src.handle); }
+        try { await fs.backupNow(src.dir, src.handle, src.name); }
         catch (e) { setSaveState(`Not restored: the file as it is now could not be backed up (${e?.message || e}). Nothing was changed.`, 'err'); return; }
         await fs.writeHandle(src.handle, bytes);
         const { text, lastModified } = await fs.readHandle(src.handle);
@@ -320,14 +292,6 @@ async function undoLast() {
   state.records = step.records;
   render();
   persist();
-}
-
-function downloadCSV() {
-  fs.download(state.source?.name || 'money.csv', writeLedger(state.records, state.extras));
-  if (state.source?.kind === 'memory') {
-    state.dirty = false;
-    setSaveState('Downloaded: replace your old CSV with the downloaded file', 'ok');
-  }
 }
 
 window.addEventListener('beforeunload', (e) => { if (state.dirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -452,7 +416,13 @@ function syncFormType() {
   $('personRow').hidden = t === 'transfer';
   $('newAccountRow').hidden = t === 'transfer' || $('eAccount').value !== NEW_ACCOUNT;
   $('eDescription').placeholder = t === 'transfer' ? 'Transfer' : '';
+  // A quiet cue for the type, in stock Tabler classes: the top strip, the title icon and the Save button.
+  const { color, name } = TYPE_CUE[t];
+  $('entryStatus').className = `modal-status bg-${color}`;
+  $('entryIcon').className = `ti ti-${name} icon text-${color} me-2`;
+  $('entrySave').className = `btn btn-${color} ms-auto`;
 }
+const TYPE_CUE = { in: { color: 'success', name: 'arrow-down-left' }, out: { color: 'danger', name: 'arrow-up-right' }, transfer: { color: 'primary', name: 'arrows-exchange' } };
 
 function clearErrors() {
   for (const el of document.querySelectorAll('#entryForm .is-invalid')) el.classList.remove('is-invalid');
@@ -589,54 +559,34 @@ function init() {
   for (const el of document.querySelectorAll('[data-bs-toggle="tooltip"]')) tabler.Tooltip.getOrCreateInstance(el);
 
   $('themeBtn').addEventListener('click', () => setTheme(document.documentElement.getAttribute('data-bs-theme') === 'dark' ? 'light' : 'dark'));
-  if (!fs.hasFS) $('fallbackBanner').hidden = false;
+  if (!fs.hasFS) {
+    $('unsupportedAlert').hidden = false;
+    for (const id of ['openFolderBtn', 'startFolderBtn']) $(id).disabled = true;
+    return;
+  }
 
-  const openFile = guard(async () => {
-    if (fs.hasFS) { const handle = await fs.pickFile(); if (showStart()) await openHandle(handle); }
-    else $('fileInput').click();
-  });
-  const newFile = guard(async () => {
-    if (fs.hasFS && 'showSaveFilePicker' in window) {
-      const handle = await fs.saveAsNew('money.csv', TEMPLATE_CSV);
-      if (showStart()) await openHandle(handle);
-    } else if (showStart()) {
-      load(TEMPLATE_CSV, { kind: 'memory', name: 'money.csv' });
-    }
-  });
-  $('openFileBtn').addEventListener('click', openFile);
-  $('startOpenBtn').addEventListener('click', openFile);
-  $('newBtn').addEventListener('click', newFile);
-  $('startNewBtn').addEventListener('click', newFile);
-  $('fileInput').addEventListener('change', guard(async (e) => {
-    const f = e.target.files[0];
-    if (!f || !showStart()) return;
-    const { text, name } = await fs.readUpload(f);
-    e.target.value = '';
-    load(text, { kind: 'memory', name });
+  $('openFolderBtn').addEventListener('click', guard(pickAndOpen));
+  $('startFolderBtn').addEventListener('click', guard(pickAndOpen));
+  // No money.csv in the folder: check again, create one, or pick another folder.
+  $('missingCheck').addEventListener('click', guard(async () => {
+    const handle = await fs.findMoneyCSV(state.dir);
+    if (!handle) { showMissing(state.dir, true); return; }
+    hideThen('missingModal', guard(() => openFolder(state.dir)));
   }));
-  const openFolder = guard(async () => {
-    if (fs.hasFS) { const dir = await fs.pickFolder(); if (showStart()) await showFolder(dir); }
-    else $('folderInput').click();
-  });
-  $('openFolderBtn').addEventListener('click', openFolder);
-  $('backupsOnBtn').addEventListener('click', openFolder);
+  $('missingCreate').addEventListener('click', guard(async () => {
+    if (!(await fs.findMoneyCSV(state.dir))) await fs.createInFolder(state.dir, MONEY_CSV, TEMPLATE_CSV);
+    hideThen('missingModal', guard(() => openFolder(state.dir)));
+  }));
+  $('missingOther').addEventListener('click', () => hideThen('missingModal', guard(pickAndOpen)));
   $('backupsBtn').addEventListener('click', openBackups);
   $('undoBtn').addEventListener('click', undoLast);
   $('saveRetryBtn').addEventListener('click', () => { $('saveAlert').hidden = true; persist(); });
   $('saveAlertClose').addEventListener('click', () => { $('saveAlert').hidden = true; });
-  $('folderInput').addEventListener('change', guard((e) => { if (showStart()) showFallbackFolder(e.target.files); }));
-  $('newFileForm').addEventListener('submit', guard(async (e) => {
-    e.preventDefault();
-    const handle = await fs.createInFolder(state.dir, $('newFileName').value.trim(), TEMPLATE_CSV);
-    await openHandle(handle, state.dir);
-  }));
-  $('sampleBtn').addEventListener('click', guard(async () => {
-    const res = await fetch('sample.csv', { cache: 'no-store' });
-    if (!res.ok) throw new Error('Could not load the sample file (it needs an internet connection).');
-    load(await res.text(), { kind: 'memory', name: 'sample.csv' });
-  }));
   $('forgetBtn').addEventListener('click', guard(async () => { await fs.forget(); $('reconnectBtn').hidden = true; $('forgetBtn').hidden = true; }));
-  $('downloadBtn').addEventListener('click', downloadCSV);
+  guardAmount($('eAmount'), (msg) => {
+    $('eAmount').classList.add('is-invalid');
+    document.querySelector('#entryForm .invalid-feedback[data-for="amount"]').textContent = msg;
+  });
 
   $('addBtn').addEventListener('click', () => openEntry());
   $('entryForm').addEventListener('submit', submitEntry);
