@@ -28,6 +28,9 @@ const state = {
 };
 let grid = null;
 let paired = new Set();
+let fileOrder = new Map(); // record -> its index in money.csv, the tie-break for same-date rows
+let userSorted = false; // the user clicked a header since this file was opened
+const DEFAULT_SORT = { state: [{ colId: 'date', sort: 'desc' }], defaultState: { sort: null } };
 const undo = createUndo();
 
 // ---------- formatting ----------
@@ -107,6 +110,7 @@ function load(text, source) {
   undo.clear();
   updateUndo();
   $('saveAlert').hidden = true;
+  userSorted = false; // a newly opened file starts newest first again
   render();
   setSaveState('Saved', 'ok');
 }
@@ -383,7 +387,9 @@ function buildGrid() {
     defaultColDef: { editable: false, sortable: true, filter: true, resizable: true, flex: 1, minWidth: 110 },
     columnDefs: [
       { field: 'account', headerName: 'Account', hide: true, maxWidth: 160 },
-      { field: 'date', headerName: 'Date', sort: 'asc', maxWidth: 150, valueFormatter: (p) => fmtDate(p.value),
+      // Same date: file order, so newest-first (descending) puts the last-added row on top.
+      { field: 'date', headerName: 'Date', sort: 'desc', maxWidth: 150, valueFormatter: (p) => fmtDate(p.value),
+        comparator: (a, b, na, nb) => (a < b ? -1 : a > b ? 1 : (fileOrder.get(na?.data) ?? 0) - (fileOrder.get(nb?.data) ?? 0)),
         filter: 'agDateColumnFilter', filterParams: { comparator: (f, v) => (v < isoDate(f) ? -1 : v > isoDate(f) ? 1 : 0) } },
       { field: 'description', headerName: 'Description', flex: 2, minWidth: 200, cellRenderer: descriptionCell },
       { field: 'person', headerName: 'Person', minWidth: 150 },
@@ -395,6 +401,7 @@ function buildGrid() {
     isExternalFilterPresent: () => true,
     doesExternalFilterPass: (node) => matches(node.data, filterValues()),
     onModelUpdated: showTotals,
+    onSortChanged: (e) => { if (e.source === 'uiColumnSorted') userSorted = true; },
     onRowDoubleClicked: (e) => (isOpening(e.data) ? openOpening(e.data.account) : openEntry(e.data)),
   });
 }
@@ -437,6 +444,8 @@ function render() {
   sel.replaceChildren(h('option', { value: '' }, 'Everyone'), ...names.map((n) => h('option', { value: n }, n)));
   sel.value = names.includes(cur) ? cur : '';
   grid.setColumnsVisible(['account'], !state.tab);
+  fileOrder = new Map(state.records.map((r, i) => [r, i]));
+  if (!userSorted) grid.applyColumnState(DEFAULT_SORT);
   grid.setGridOption('rowData', state.records);
   grid.onFilterChanged();
   showTotals();

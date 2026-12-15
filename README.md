@@ -63,7 +63,9 @@ computer** and Open folder is turned off: they can't write to a file on your com
   Each account's own tab includes its transfers.
 - **Filters**: a date range (From and To), a search over description and note, a Person list, and Clear.
   Each column header also has AG Grid's built-in sort and filter.
-- **Table**: read-only. Edit an entry with its pencil button, or by double-clicking the row.
+- **Table**: read-only, newest first (by date; on the same date, the last-added row first). Click a header to sort
+  another way; that sort stays until you next open a file.
+  Edit an entry with its pencil button, or by double-clicking the row.
   Delete it with the bin button. An account's opening balance row shows an **Opening** badge; its pencil opens the
   opening balance form, and it has no bin button (set it to 0 instead).
 
@@ -211,6 +213,27 @@ Total out leave opening rows out.
   highlighted, with the problem shown on hover, and the value counts as zero in the totals.
 
 Saving writes the standard header row and ISO dates, so the first save may reformat those two things.
+
+## What's new
+
+### 2.0.0
+
+Everything since 1.0:
+
+- **Accounts and opening balances:** separate accounts (up to 10) in tabs, managed in **Accounts**, each with an
+  optional opening balance (money you have or owe) that the Balance includes. A first-run form sets up the first
+  account.
+- **Transfers** between your own accounts, saved as two linked rows and left out of the All tab's totals.
+- **Folder-only `money.csv`:** open a folder once, reconnect in one click next time; the app makes `money.csv` if
+  the folder has none.
+- **Backups and restore:** a copy in `backups/` before every save, the newest 20 kept, any of them restorable.
+- **Undo** (Ctrl+Z) for the last 20 changes, through the same save path.
+- **Numbers-only amounts:** the Amount field takes digits and one `.` with at most 2 decimals, and refuses bad pastes.
+- **Type colour cue:** green for Money in, red for Money out, blue for a Transfer, in the Add/Edit form.
+- **Offline app:** works without a connection after the first visit, installs in Chrome or Edge, and offers an
+  update when a new version is out.
+- A failed save keeps your change on screen with **Try again**; the table opens newest first; the start screen is
+  wider, with a How to use card.
 
 ## Releasing a new version
 

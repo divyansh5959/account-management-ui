@@ -624,7 +624,10 @@ test('start screen: the How to use card, only there', async () => {
   ]);
   const [a, b] = await page.$$eval('#start .card', (els) => els.map((e) => e.getBoundingClientRect().width));
   assert.equal(a, b, 'same width as the start card');
-  await shot(page, 'v1.4.0-start.png');
+  assert.ok(a >= 700, `the start cards are at least 700px wide at a 1400px viewport (got ${a})`);
+  const [ca, cb] = await page.$$eval('#start .card', (els) => els.map((e) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; }));
+  assert.ok(Math.abs(ca - 700) < 2 && Math.abs(cb - 700) < 2, 'both cards are centred');
+  await shot(page, 'v2.0.0-start.png');
   await openFolder(page);
   assert.equal(await page.isHidden('#howTo'), true);
   await ctx.close();
@@ -645,6 +648,42 @@ const gridSettled = (page) => page.waitForFunction(() => {
     const hd = document.querySelector(`#grid .ag-header-cell[col-id="${c.getAttribute('col-id')}"]`);
     return hd && Math.abs(hd.getBoundingClientRect().left - c.getBoundingClientRect().left) < 1;
   });
+});
+
+const firstRow = (page) => page.$eval('#grid .ag-row[row-index="0"]', (r) => ({
+  date: r.querySelector('[col-id="date"]').textContent, description: r.querySelector('[col-id="description"]').textContent }));
+const dateSort = (page) => page.getAttribute('#grid .ag-header-cell[col-id="date"]', 'aria-sort');
+
+test('the grid opens newest first (Date ↓); same date: last added first; a header click holds until the next open', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await gridSettled(page);
+  const maxIso = SAMPLE.split(/\r?\n/).slice(1).map((l) => l.split(',')[1]).filter(Boolean).sort().at(-1);
+  assert.equal(maxIso, '2026-12-11');
+  assert.deepEqual(await firstRow(page), { date: '11 Dec 2026', description: 'Laptop repair' }, 'the first row has the latest date');
+  assert.equal(await dateSort(page), 'descending', 'the sort indicator shows Date ↓');
+  assert.equal(await page.locator('#grid .ag-header-cell[col-id="date"] .ag-sort-descending-icon:not(.ag-hidden)').count(), 1);
+  // Two entries on a newer date, added one after the other: the last added is on top.
+  for (const desc of ['First today', 'Second today']) await addEntry(page, { desc });
+  assert.equal((await firstRow(page)).description, 'Second today');
+  await page.click('#accountTabs [data-account="Savings"]');
+  assert.equal(await dateSort(page), 'descending', 'a tab switch keeps newest first');
+  // The user sorts by Description: that holds across tab switches and saves...
+  await page.click('#accountTabs [data-account=""]');
+  await page.click('#grid .ag-header-cell[col-id="description"] .ag-header-cell-label');
+  assert.equal(await page.getAttribute('#grid .ag-header-cell[col-id="description"]', 'aria-sort'), 'ascending');
+  await page.click('#accountTabs [data-account="Personal"]');
+  await addEntry(page, { desc: 'Third today' });
+  assert.equal(await page.getAttribute('#grid .ag-header-cell[col-id="description"]', 'aria-sort'), 'ascending');
+  assert.notEqual(await dateSort(page), 'descending');
+  // ...until the next file open, which goes back to newest first.
+  await page.reload();
+  await page.click('#startFolderBtn');
+  await page.waitForSelector('#ledger:not([hidden])');
+  await gridSettled(page);
+  assert.equal(await dateSort(page), 'descending');
+  assert.equal((await firstRow(page)).description, 'Third today');
+  await ctx.close();
 });
 
 test('grid headers: exactly Account | Date | Description | Person | In | Out | Note | actions, none cut off', async () => {
@@ -674,7 +713,7 @@ test('Accounts: add Shop 1 with money owed; the list shows openings and balances
   await openFolder(page);
   await page.mouse.move(0, 0);
   await gridSettled(page);
-  await shot(page, 'v1.4.0-main.png');
+  await shot(page, 'v2.0.0-main.png');
   assert.match(await page.getAttribute('#accountsBtn', 'class'), /btn-outline/);
   await page.click('#accountsBtn');
   await page.waitForSelector('#accountsModal.show');

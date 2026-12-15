@@ -1,5 +1,5 @@
 {
-  "name": "Hisaab: lending and cash ledger",
+  "name": "Hisaab: money in and out",
   "short_name": "Hisaab",
   "description": "Track money in and out across your accounts in a CSV file you keep. Works offline; your data stays on your computer.",
   "id": "./",
