@@ -366,8 +366,10 @@ function actionsCell(p) {
 function buildGrid() {
   const { createGrid, themeQuartz, ModuleRegistry, AllCommunityModule } = agGrid;
   if (ModuleRegistry && AllCommunityModule) ModuleRegistry.registerModules([AllCommunityModule]);
+  // Amount cells are right-aligned with AG Grid's own class; the header stays left-aligned like the others, so its
+  // filter icon sits after the label (type: 'rightAligned' puts it before, next to Person's, like an empty column).
   const amountCol = (field, headerName, cellClass) => ({
-    field, headerName, type: 'rightAligned', cellClass, filter: 'agNumberColumnFilter', comparator: amountCompare,
+    field, headerName, cellClass: ['ag-right-aligned-cell', cellClass], filter: 'agNumberColumnFilter', comparator: amountCompare,
     valueFormatter: (p) => fmtMoney(p.value), maxWidth: 170,
   });
   grid = createGrid($('grid'), {
@@ -384,7 +386,7 @@ function buildGrid() {
       { field: 'date', headerName: 'Date', sort: 'asc', maxWidth: 150, valueFormatter: (p) => fmtDate(p.value),
         filter: 'agDateColumnFilter', filterParams: { comparator: (f, v) => (v < isoDate(f) ? -1 : v > isoDate(f) ? 1 : 0) } },
       { field: 'description', headerName: 'Description', flex: 2, minWidth: 200, cellRenderer: descriptionCell },
-      { field: 'person', headerName: 'Person' },
+      { field: 'person', headerName: 'Person', minWidth: 150 },
       amountCol('in', 'In', 'text-success'),
       amountCol('out', 'Out', 'text-danger'),
       { field: 'note', headerName: 'Note', flex: 2 },

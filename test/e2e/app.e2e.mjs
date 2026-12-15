@@ -630,9 +630,50 @@ test('start screen: the How to use card, only there', async () => {
   await ctx.close();
 });
 
+/** The grid's visible header cells, left to right: col-id, label, and whether the label is cut off. */
+const headers = (page) => page.$$eval('#grid .ag-header-row-column .ag-header-cell', (els) => els
+  .map((e) => {
+    const label = e.querySelector('.ag-header-cell-text');
+    return { id: e.getAttribute('col-id'), text: label?.textContent ?? '', left: e.getBoundingClientRect().left,
+      cut: !!label && label.scrollWidth > label.clientWidth };
+  })
+  .sort((a, b) => a.left - b.left));
+/** Waits until AG Grid has finished sizing its columns: each header lines up with its first-row cell. */
+const gridSettled = (page) => page.waitForFunction(() => {
+  const cells = [...document.querySelectorAll('#grid .ag-row[row-index="0"] .ag-cell')];
+  return cells.length && cells.every((c) => {
+    const hd = document.querySelector(`#grid .ag-header-cell[col-id="${c.getAttribute('col-id')}"]`);
+    return hd && Math.abs(hd.getBoundingClientRect().left - c.getBoundingClientRect().left) < 1;
+  });
+});
+
+test('grid headers: exactly Account | Date | Description | Person | In | Out | Note | actions, none cut off', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await gridSettled(page);
+  const all = await headers(page);
+  assert.deepEqual(all.map((c) => c.text), ['Account', 'Date', 'Description', 'Person', 'In', 'Out', 'Note', '']);
+  assert.deepEqual(all.map((c) => c.id), ['account', 'date', 'description', 'person', 'in', 'out', 'note', 'actions']);
+  assert.deepEqual(all.filter((c) => c.cut).map((c) => c.text), [], 'no header label is cut off by its icons');
+  assert.equal(await page.locator('#grid .ag-header-cell[col-id="kind"], #grid .ag-header-cell[col-id="transfer_id"]').count(), 0);
+  // Each label comes before its own filter icon, so no icon sits alone between two labels.
+  assert.ok(await page.$$eval('#grid .ag-header-row-column .ag-header-cell[col-id="in"], #grid .ag-header-row-column .ag-header-cell[col-id="out"]',
+    (els) => els.every((e) => {
+      const label = e.querySelector('.ag-header-cell-text').getBoundingClientRect();
+      const icon = e.querySelector('.ag-header-cell-filter-button, .ag-header-icon');
+      return !icon || icon.getBoundingClientRect().left >= label.right;
+    })), 'In and Out labels come before their filter icons');
+  await page.click('#accountTabs [data-account="Personal"]');
+  await page.waitForFunction(() => !document.querySelector('#grid .ag-header-cell[col-id="account"]'));
+  assert.deepEqual((await headers(page)).map((c) => c.text), ['Date', 'Description', 'Person', 'In', 'Out', 'Note', '']);
+  await ctx.close();
+});
+
 test('Accounts: add Shop 1 with money owed; the list shows openings and balances', async () => {
   const { ctx, page } = await open();
   await openFolder(page);
+  await page.mouse.move(0, 0);
+  await gridSettled(page);
   await shot(page, 'v1.4.0-main.png');
   assert.match(await page.getAttribute('#accountsBtn', 'class'), /btn-outline/);
   await page.click('#accountsBtn');
