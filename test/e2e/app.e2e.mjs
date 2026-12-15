@@ -2,7 +2,8 @@
 //   PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core CHROME=/path/to/chrome npm run e2e
 // The pickers are simulated: they return real File System Access handles from the test browser's private
 // origin storage, standing in for the user's folder. (The app itself never writes to browser storage.)
-// Set SHOTS=/some/dir to save screenshots.
+// Set SHOTS=/some/dir to save screenshots. Set E2E_URL to test a deployed copy instead of a local server
+// (the update-prompt part of the offline test then is skipped: it needs to change the served version).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -35,11 +36,14 @@ const server = createServer((req, res) => {
 let browser, URL_;
 
 before(async () => {
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  URL_ = `http://127.0.0.1:${server.address().port}/`;
+  if (process.env.E2E_URL) URL_ = process.env.E2E_URL;
+  else {
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    URL_ = `http://127.0.0.1:${server.address().port}/`;
+  }
   browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
 });
-after(async () => { await browser?.close(); server.close(); rmSync(root, { recursive: true, force: true }); });
+after(async () => { await browser?.close(); if (server.listening) server.close(); rmSync(root, { recursive: true, force: true }); });
 
 /** A fresh browser profile with a simulated user folder holding `files`. */
 async function open(files = { 'sample.csv': SAMPLE }) {
@@ -329,6 +333,7 @@ test('offline: the app reloads without a network and still saves with a backup; 
   assert.ok((await read(page)).includes('Offline save'));
   assert.equal((await backups(page)).length, 1);
   await ctx.setOffline(false);
+  if (process.env.E2E_URL) { assert.deepEqual(page.errors, []); await ctx.close(); return; }
 
   const vfile = join(root, 'js/version.js');
   const v = readFileSync(vfile, 'utf8');
