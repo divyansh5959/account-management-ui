@@ -1,0 +1,343 @@
+// End-to-end tests in headless Chromium. Not part of `npm test` (they need a browser):
+//   PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core CHROME=/path/to/chrome npm run e2e
+// The pickers are simulated: they return real File System Access handles from the test browser's private
+// origin storage, standing in for the user's folder. (The app itself never writes to browser storage.)
+// Set SHOTS=/some/dir to save screenshots.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { cpSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const repo = fileURLToPath(new URL('../..', import.meta.url));
+const SAMPLE = readFileSync(join(repo, 'sample.csv'), 'utf8');
+const SHOTS = process.env.SHOTS;
+
+// A copy of the app, so the update test can change its version without touching the repo.
+const root = mkdtempSync(join(tmpdir(), 'amui-e2e-'));
+cpSync(repo, root, { recursive: true, filter: (p) => !/[\\/](\.git|node_modules|\.claude)([\\/]|$)/.test(p) });
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.csv': 'text/csv',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
+const server = createServer((req, res) => {
+  const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
+  if (!file.startsWith(root)) { res.writeHead(403).end(); return; }
+  try {
+    const body = readFileSync(file);
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' }).end(body);
+  } catch { res.writeHead(404).end(); }
+});
+let browser, URL_;
+
+before(async () => {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  URL_ = `http://127.0.0.1:${server.address().port}/`;
+  browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
+});
+after(async () => { await browser?.close(); server.close(); rmSync(root, { recursive: true, force: true }); });
+
+/** A fresh browser profile with a simulated user folder holding `files`. */
+async function open(files = { 'sample.csv': SAMPLE }) {
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  await ctx.addInitScript((files) => {
+    const folder = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('My ledger', { create: true });
+    window.__seed = async () => {
+      if (localStorage.getItem('e2e.seeded')) return;
+      const dir = await folder();
+      for (const [name, text] of Object.entries(files)) {
+        const path = name.split('/');
+        let d = dir;
+        for (const part of path.slice(0, -1)) d = await d.getDirectoryHandle(part, { create: true });
+        const w = await (await d.getFileHandle(path.at(-1), { create: true })).createWritable();
+        await w.write(text); await w.close();
+      }
+      localStorage.setItem('e2e.seeded', '1');
+    };
+    window.showDirectoryPicker = async () => { await window.__seed(); return folder(); };
+    window.showOpenFilePicker = async () => { await window.__seed(); return [await (await folder()).getFileHandle(window.__pick || 'sample.csv')]; };
+    const sub = async (path) => { let d = await folder(); for (const p of path.split('/').filter(Boolean)) d = await d.getDirectoryHandle(p); return d; };
+    window.__read = async (path) => {
+      const parts = path.split('/');
+      const f = await (await (await sub(parts.slice(0, -1).join('/'))).getFileHandle(parts.at(-1))).getFile();
+      return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await f.arrayBuffer()); // keeps the BOM, so bytes compare exactly
+    };
+    window.__list = async (path) => {
+      const d = await sub(path).catch(() => null);
+      if (!d) return null;
+      const names = [];
+      for await (const e of d.values()) names.push(e.name);
+      return names.sort();
+    };
+    // Simulated failure of the backups folder (for example a full disk).
+    const real = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
+    FileSystemDirectoryHandle.prototype.getDirectoryHandle = function (name, opts) {
+      if (window.__failBackup && name === 'backups') return Promise.reject(new DOMException('The disk is full (simulated)', 'QuotaExceededError'));
+      return real.call(this, name, opts);
+    };
+  }, files);
+  const page = await ctx.newPage();
+  page.errors = [];
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  await page.goto(URL_);
+  return { ctx, page };
+}
+
+const read = (page, path = 'sample.csv') => page.evaluate((p) => window.__read(p), path);
+const backups = async (page) => ((await page.evaluate(() => window.__list('backups'))) ?? []).filter((n) => n.startsWith('sample-'));
+const idle = (page) => page.waitForFunction(() => !document.querySelector('.modal.show, .modal.fade.show, .modal-backdrop'));
+async function saved(page) {
+  await page.waitForFunction(() => /Saved|Restored|Not saved/.test(document.getElementById('saveState').textContent));
+}
+
+async function openFolder(page, name = 'sample.csv') {
+  await page.click('#openFolderBtn');
+  await page.click(`#folderList button:has-text("${name}")`);
+  await page.waitForSelector('#ledger:not([hidden])');
+}
+
+async function addEntry(page, { desc, amount = '100', person = 'E2E', type = 'in' }) {
+  await page.click('#addBtn');
+  await page.waitForSelector('#entryModal.show');
+  await page.check(`#entryForm input[name="type"][value="${type}"]`, { force: true });
+  if (type === 'transfer') {
+    await page.selectOption('#eFrom', 'Personal');
+    await page.selectOption('#eTo', 'Savings');
+  } else await page.fill('#ePerson', person);
+  await page.fill('#eAmount', amount);
+  await page.fill('#eDescription', desc);
+  await page.click('#entrySave');
+  await idle(page);
+  await saved(page);
+}
+
+async function confirm(page, expectText) {
+  await page.waitForSelector('#confirmModal.show');
+  const body = await page.textContent('#confirmModal');
+  if (expectText) assert.match(body, expectText);
+  await page.click('#confirmOk');
+  await idle(page);
+  return body;
+}
+
+async function undoIt(page, how = 'button', expectText) {
+  if (how === 'button') await page.click('#undoBtn');
+  else { await page.click('.page-title'); await page.keyboard.press('Control+z'); }
+  const body = await confirm(page, expectText);
+  await saved(page);
+  return body;
+}
+
+async function shot(page, name) {
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, name) });
+}
+
+test('folder mode: a backup equal to the file before the save is made before every save', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  assert.equal(await page.isHidden('#backupsOffAlert'), true);
+  assert.equal(await page.isVisible('#backupsBtn'), true);
+  assert.equal(await page.isDisabled('#undoBtn'), true);
+  const before = await read(page);
+  assert.deepEqual(await page.evaluate(() => window.__list('backups')), null); // created on first save
+  await addEntry(page, { desc: 'E2E first' });
+  const [b1] = await backups(page);
+  assert.match(b1, /^sample-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/);
+  assert.equal(await read(page, `backups/${b1}`), before);
+  const afterFirst = await read(page);
+  assert.ok(afterFirst.includes('E2E first'));
+  await addEntry(page, { desc: 'E2E second' });
+  const list = await backups(page);
+  assert.equal(list.length, 2);
+  assert.equal(await read(page, `backups/${list[1]}`), afterFirst);
+  assert.deepEqual(page.errors, []);
+  await page.fill('#fSearch', '');
+  await shot(page, 'v1.2.0-main-light.png');
+  await page.click('#themeBtn');
+  await page.waitForTimeout(300);
+  await shot(page, 'v1.2.0-main-dark.png');
+  await ctx.close();
+});
+
+test('rotation: the 21st save deletes the oldest backup and nothing else', async () => {
+  const decoys = { 'backups/notes.txt': 'x', 'backups/other-2026-01-01-000000.csv': 'x', 'backups/sample-2026-01-01-000000.csv.bak': 'x', 'backups/sample-notes.csv': 'x' };
+  const { ctx, page } = await open({ 'sample.csv': SAMPLE, ...decoys });
+  await openFolder(page);
+  const original = await read(page);
+  for (let i = 1; i <= 20; i++) await addEntry(page, { desc: `R${i}` });
+  let list = await backups(page);
+  assert.equal(list.filter((n) => /^sample-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/.test(n)).length, 20);
+  const oldest = list.filter((n) => /\d{6}\.csv$/.test(n))[0];
+  assert.equal(await read(page, `backups/${oldest}`), original);
+  await addEntry(page, { desc: 'R21' });
+  const all = await page.evaluate(() => window.__list('backups'));
+  list = all.filter((n) => /^sample-\d{4}-\d{2}-\d{2}-\d{6}\.csv$/.test(n));
+  assert.equal(list.length, 20);
+  assert.ok(!list.includes(oldest), 'the oldest backup is deleted');
+  for (const d of Object.keys(decoys)) assert.ok(all.includes(d.slice('backups/'.length)), `${d} is kept`);
+  await ctx.close();
+});
+
+test('restore: backs up the current file, then replaces it and reloads the grid', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  const original = await read(page);
+  const count0 = await page.textContent('#rowCount');
+  await addEntry(page, { desc: 'Restore A' });
+  await addEntry(page, { desc: 'Restore B' });
+  const current = await read(page);
+  await page.click('#backupsBtn');
+  await page.waitForSelector('#backupsModal.show');
+  assert.equal(await page.locator('#backupsList tr').count(), 2);
+  await page.waitForTimeout(300);
+  await shot(page, 'v1.2.0-backups-modal.png');
+  await page.locator('#backupsList tr').last().locator('button:has-text("Restore")').click(); // the oldest: the file as opened
+  await confirm(page, /Restore this backup\?/);
+  await page.waitForFunction(() => /Restored/.test(document.getElementById('saveState').textContent));
+  assert.equal(await read(page), original);
+  assert.equal(await page.textContent('#rowCount'), count0);
+  assert.equal(await page.isDisabled('#undoBtn'), true);
+  const list = await backups(page);
+  assert.equal(list.length, 3);
+  assert.equal(await read(page, `backups/${list.at(-1)}`), current); // the file before the restore
+  assert.deepEqual(page.errors, []);
+  await ctx.close();
+});
+
+test('a failed backup blocks the save and shows an alert; Try again saves', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await addEntry(page, { desc: 'OK first' });
+  const before = await read(page);
+  const n = (await backups(page)).length;
+  await page.evaluate(() => { window.__failBackup = true; });
+  await addEntry(page, { desc: 'Blocked' });
+  await page.waitForSelector('#saveAlert:not([hidden])');
+  assert.match(await page.textContent('#saveAlert'), /disk is full/);
+  assert.match(await page.textContent('#saveState'), /Not saved/);
+  assert.equal(await read(page), before, 'the file is untouched');
+  await page.evaluate(() => { window.__failBackup = false; });
+  assert.equal((await backups(page)).length, n, 'no backup was written either');
+  await page.click('#saveRetryBtn');
+  await page.waitForFunction(() => document.getElementById('saveState').textContent.trim() === 'Saved');
+  assert.ok((await read(page)).includes('Blocked'));
+  assert.equal(await page.isHidden('#saveAlert'), true);
+  assert.equal((await backups(page)).length, n + 1);
+  await ctx.close();
+});
+
+test('undo: add, edit, delete and transfer, each through the save path', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  const original = await read(page);
+
+  await addEntry(page, { desc: 'Undo add' });
+  assert.equal(await page.isEnabled('#undoBtn'), true);
+  await undoIt(page, 'button', /Undo adding this entry\?[\s\S]*Undo add/);
+  // The first write puts the original rows in the app's own format (BOM, CRLF, ISO dates); after that, compare exactly.
+  const canonical = await read(page);
+  const lines = (t) => t.replace(/^\uFEFF/, '').trim().split(/\r?\n/).length;
+  assert.equal(lines(canonical), lines(original));
+  assert.ok(!canonical.includes('Undo add'));
+  assert.equal(await page.isDisabled('#undoBtn'), true);
+
+  await page.fill('#fSearch', 'Salary');
+  await page.waitForTimeout(200);
+  await page.dblclick('#grid .ag-row >> nth=0');
+  await page.waitForSelector('#entryModal.show');
+  await page.fill('#eDescription', 'Salary EDITED');
+  await page.click('#entrySave');
+  await confirm(page);
+  await saved(page);
+  assert.ok((await read(page)).includes('Salary EDITED'));
+  await undoIt(page, 'keyboard', /Undo the changes to this entry\?[\s\S]*Salary EDITED/);
+  assert.equal(await read(page), canonical);
+
+  await page.click('#grid [aria-label="Delete entry"] >> nth=0');
+  await confirm(page);
+  await saved(page);
+  const salaries = (t) => t.split(',Salary,').length - 1;
+  assert.equal(salaries(await read(page)), salaries(canonical) - 1);
+  await undoIt(page, 'button', /Undo deleting this entry\?/);
+  assert.equal(await read(page), canonical);
+  await page.fill('#fSearch', '');
+
+  await addEntry(page, { type: 'transfer', amount: '4321', desc: 'Undo transfer' });
+  assert.equal((await read(page)).split('Undo transfer').length - 1, 2);
+  const body = await undoIt(page, 'keyboard', /Undo adding this transfer\?/);
+  assert.equal(body.split('Undo transfer').length - 1, 2, 'the summary lists both rows');
+  assert.equal(await read(page), canonical);
+
+  assert.equal((await backups(page)).length, 8); // every save and every undo made a backup first
+  assert.deepEqual(page.errors, []);
+
+  await addEntry(page, { desc: 'Before another file' });
+  await page.click('#openFolderBtn');
+  await page.click('#folderList button:has-text("sample.csv")');
+  await page.waitForSelector('#ledger:not([hidden])');
+  assert.equal(await page.isDisabled('#undoBtn'), true, 'opening a file clears undo');
+  await ctx.close();
+});
+
+test('single-file mode: banner says backups are off, saves make no backups, and its button opens the folder picker', async () => {
+  const { ctx, page } = await open();
+  await page.click('#startOpenBtn');
+  await page.waitForSelector('#ledger:not([hidden])');
+  assert.equal(await page.isVisible('#backupsOffAlert'), true);
+  assert.match(await page.textContent('#backupsOffAlert'), /Backups are off — use Open folder to turn them on/);
+  assert.equal(await page.isHidden('#backupsBtn'), true);
+  await addEntry(page, { desc: 'Single file' });
+  assert.ok((await read(page)).includes('Single file'));
+  assert.equal(await page.evaluate(() => window.__list('backups')), null);
+  await shot(page, 'v1.2.0-single-file-banner.png');
+  await page.click('#backupsOnBtn');
+  await page.waitForSelector('#folderPanel:not([hidden])');
+  await page.click('#folderList button:has-text("sample.csv")');
+  await page.waitForSelector('#ledger:not([hidden])');
+  assert.equal(await page.isHidden('#backupsOffAlert'), true);
+  assert.equal(await page.isVisible('#backupsBtn'), true);
+  await ctx.close();
+});
+
+test('folder mode reopens with one Reconnect button', async () => {
+  const { ctx, page } = await open();
+  await openFolder(page);
+  await page.reload();
+  await page.waitForSelector('#reconnectBtn:not([hidden])');
+  assert.match(await page.textContent('#reconnectBtn'), /^Reconnect sample\.csv$/);
+  await page.click('#reconnectBtn');
+  await page.waitForSelector('#ledger:not([hidden])');
+  assert.equal(await page.isVisible('#backupsBtn'), true);
+  await ctx.close();
+});
+
+test('offline: the app reloads without a network and still saves with a backup; an update shows the prompt', async () => {
+  const { ctx, page } = await open();
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  assert.equal(await page.evaluate(() => !!navigator.serviceWorker.controller), true);
+  await ctx.setOffline(true);
+  await page.reload();
+  assert.equal(await page.textContent('#appVersion'), 'v1.2.0');
+  assert.equal(await page.textContent('#offlineState'), 'Offline.');
+  await openFolder(page);
+  await addEntry(page, { desc: 'Offline save' });
+  assert.ok((await read(page)).includes('Offline save'));
+  assert.equal((await backups(page)).length, 1);
+  await ctx.setOffline(false);
+
+  const vfile = join(root, 'js/version.js');
+  const v = readFileSync(vfile, 'utf8');
+  writeFileSync(vfile, v.replace("'1.2.0'", "'1.2.1'"));
+  try {
+    await page.reload();
+    await page.waitForSelector('#updateToast.show', { timeout: 15000 });
+    assert.match(await page.textContent('#updateText'), /v1\.2\.0 → v1\.2\.1/);
+  } finally { writeFileSync(vfile, v); }
+  assert.deepEqual(page.errors, []);
+  await ctx.close();
+});

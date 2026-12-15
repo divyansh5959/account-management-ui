@@ -6,6 +6,8 @@ import {
   entryForm, replaceEntry, removeEntry, entryChanges, entryAccount, MAX_ACCOUNTS, NEW_ACCOUNT,
 } from './ledger.js';
 import * as fs from './storage.js';
+import { KEEP_BACKUPS, BACKUP_DIR } from './backups.js';
+import { createUndo, undoStep, UNDO_LIMIT } from './undo.js';
 import { initPWA } from './pwa.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +15,8 @@ const $ = (id) => document.getElementById(id);
 const state = {
   records: [],
   extras: [],
-  source: null, // { kind: 'file', handle, name, lastModified } | { kind: 'memory', name }
+  // { kind: 'file', handle, name, lastModified, dir? } | { kind: 'memory', name }. `dir` is set in folder mode, which makes backups.
+  source: null,
   dirty: false,
   saving: Promise.resolve(),
   dir: null,
@@ -22,6 +25,7 @@ const state = {
 };
 let grid = null;
 let paired = new Set();
+const undo = createUndo();
 
 // ---------- formatting ----------
 const money = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
@@ -95,14 +99,21 @@ function load(text, source) {
   $('pageHeader').hidden = false;
   $('fileStatus').hidden = false;
   $('filters').reset();
+  undo.clear();
+  updateUndo();
+  const folderMode = source.kind === 'file' && !!source.dir;
+  $('backupsBtn').hidden = !folderMode;
+  $('backupsOffAlert').hidden = source.kind !== 'file' || folderMode;
+  $('saveAlert').hidden = true;
   render();
   setSaveState(source.kind === 'file' ? 'Saved' : 'Not saved to a file yet', source.kind === 'file' ? 'ok' : '');
 }
 
 async function openHandle(handle, dir = null) {
+  if (dir && !(await fs.ensurePermission(dir))) throw new Error('Permission to edit the folder was not given.');
   if (!(await fs.ensurePermission(handle))) throw new Error('Permission to edit the file was not given.');
   const { text, lastModified, name } = await fs.readHandle(handle);
-  load(text, { kind: 'file', handle, name, lastModified });
+  load(text, { kind: 'file', handle, name, lastModified, dir });
   await fs.remember(dir ? { kind: 'folder', handle: dir, file: name } : { kind: 'file', handle });
 }
 
@@ -148,7 +159,9 @@ async function initReconnect() {
   if (!fs.hasFS) return;
   const saved = await fs.recall();
   if (!saved?.handle) return;
-  $('reconnectBtn').replaceChildren(icon('plug-connected'), saved.kind === 'folder' ? `Reopen ${saved.file}` : `Reopen ${saved.handle.name}`);
+  // Folder mode: one Reconnect button. The browser asks again for permission to the folder, then the file opens.
+  $('reconnectBtn').replaceChildren(icon('plug-connected'), saved.kind === 'folder' ? `Reconnect ${saved.file}` : `Reopen ${saved.handle.name}`);
+  $('reconnectBtn').title = saved.kind === 'folder' ? `Open ${saved.file} in the ${saved.handle.name} folder again, with backups` : '';
   $('reconnectBtn').onclick = guard(async () => {
     if (saved.kind === 'folder') {
       if (!(await fs.ensurePermission(saved.handle))) throw new Error('Permission to the folder was not given.');
@@ -191,6 +204,7 @@ function persist() {
           return;
         }
       }
+      if (!(await backupFirst(src))) return;
       src.lastModified = await fs.writeHandle(src.handle, text);
       state.dirty = false;
       setSaveState('Saved', 'ok');
@@ -199,6 +213,113 @@ function persist() {
       setSaveState(`Not saved (${e.message}). Close the file in Excel and try again, or download a copy.`, 'err');
     }
   });
+}
+
+/** Folder mode: copy the file as it is on disk into backups/ before it is written. False (and nothing is saved) if that fails. */
+async function backupFirst(src) {
+  if (!src.dir) return true;
+  try {
+    await fs.backupNow(src.dir, src.handle);
+    $('saveAlert').hidden = true;
+    return true;
+  } catch (e) {
+    state.dirty = true;
+    $('saveAlertText').textContent = `${e?.message || e}. Nothing was written to ${src.name}, so the file is as it was before this change. `
+      + `Your change is still shown here: press Try again, or Download updated CSV to keep a copy.`;
+    $('saveAlert').hidden = false;
+    setSaveState('Not saved: the backup failed', 'err');
+    return false;
+  }
+}
+
+// ---------- backups (folder mode) ----------
+const kb = new Intl.NumberFormat('en-IN', { style: 'unit', unit: 'kilobyte', maximumFractionDigits: 1 });
+const fmtSize = (bytes) => (bytes < 1024 ? `${bytes} bytes` : kb.format(bytes / 1024));
+const fmtTime = (d) => d.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+async function openBackups() {
+  const src = state.source;
+  if (!src?.dir || modalOpen()) return;
+  $('backupsIntro').textContent = `Copies of ${src.name} as it was before each save, in the ${src.dir.name}/${BACKUP_DIR} folder. The newest ${KEEP_BACKUPS} are kept.`;
+  $('backupsError').hidden = true;
+  let list = [];
+  try { list = await fs.listBackups(src.dir, src.name); }
+  catch (e) { $('backupsError').textContent = `Could not read the backups folder: ${e?.message || e}`; $('backupsError').hidden = false; }
+  $('backupsList').replaceChildren(...(list.length
+    ? list.map((b) => h('tr', {},
+      h('td', {}, fmtTime(b.time)),
+      h('td', { class: 'text-secondary' }, fmtSize(b.size)),
+      h('td', { class: 'text-secondary' }, b.name),
+      h('td', {}, h('button', { type: 'button', class: 'btn btn-sm', 'data-backup': b.name, onclick: () => restoreBackup(b) }, icon('restore'), 'Restore'))))
+    : [h('tr', {}, h('td', { colspan: '4', class: 'text-secondary' }, 'No backups yet. One is made before every save.'))]));
+  modal('backupsModal').show();
+}
+
+/** Restore: confirm, back up the file as it is now, replace it with the backup, reload the grid. */
+function restoreBackup(b) {
+  const src = state.source;
+  hideThen('backupsModal', async () => {
+    const ok = await confirmModal({
+      title: 'Restore this backup?',
+      body: h('div', {}, 'This replaces ', h('strong', {}, src.name), ' with the backup from ', h('strong', {}, fmtTime(b.time)),
+        '. The file as it is now is backed up first, so you can go back to it. Undo history is cleared.'),
+      ok: 'Restore',
+    });
+    if (!ok) { openBackups(); return; }
+    setSaveState('Restoring…', 'busy');
+    state.saving = state.saving.then(async () => {
+      try {
+        // Read the backup before backing up the current file: making that backup may rotate this one away.
+        const bytes = await (await b.handle.getFile()).arrayBuffer();
+        try { await fs.backupNow(src.dir, src.handle); }
+        catch (e) { setSaveState(`Not restored: the file as it is now could not be backed up (${e?.message || e}). Nothing was changed.`, 'err'); return; }
+        await fs.writeHandle(src.handle, bytes);
+        const { text, lastModified } = await fs.readHandle(src.handle);
+        load(text, { ...src, lastModified });
+        setSaveState(`Restored the backup from ${fmtTime(b.time)}`, 'ok');
+      } catch (e) {
+        setSaveState(`Not restored (${e?.message || e}). Close the file in Excel and try again.`, 'err');
+      }
+    });
+  });
+}
+
+// ---------- undo (this session only, in memory) ----------
+const rowAmount = (r) => money.format(typeof r.out === 'number' ? r.out : typeof r.in === 'number' ? r.in : 0);
+const rowLine = (r) => `${r.description || '(no description)'} · ${r.account} · ${fmtDate(r.date)} · ${typeof r.out === 'number' ? 'out' : 'in'} ${rowAmount(r)}`;
+
+function updateUndo() {
+  $('undoBtn').disabled = !undo.size;
+  $('undoBtn').title = undo.size ? `Undo the last change (Ctrl+Z). ${undo.size} of the last ${UNDO_LIMIT} changes can be undone.` : 'Nothing to undo';
+}
+
+/** Call before state.records changes: remembers the records as they are now. */
+function remember(before, after) {
+  undo.push(undoStep(state.records, before, after));
+  updateUndo();
+}
+
+function undoSummary(step) {
+  const what = step.transfer ? 'transfer' : 'entry';
+  const title = { add: `Undo adding this ${what}?`, edit: `Undo the changes to this ${what}?`, delete: `Undo deleting this ${what}?` }[step.action];
+  const list = (label, rows) => rows.length ? [h('div', { class: 'mt-2 fw-bold' }, label), h('ul', { class: 'mb-0' }, rows.map((r) => h('li', {}, rowLine(r))))] : [];
+  const lines = step.action === 'edit'
+    ? [h('div', {}, step.transfer ? 'Both sides of the transfer go back to how they were.' : 'The entry goes back to how it was.'),
+      changesTable(entryChanges(entryForm(step.after[0], state.records), entryForm(step.before[0], step.records), accounts(step.records)))]
+    : [...list('Removed from the file:', step.after), ...list('Put back in the file:', step.before)];
+  return { title, body: h('div', {}, ...lines) };
+}
+
+async function undoLast() {
+  const step = undo.peek();
+  if (!step || !state.source || modalOpen()) return;
+  const { title, body } = undoSummary(step);
+  if (!(await confirmModal({ title, body, ok: 'Undo' })) || undo.peek() !== step) return;
+  undo.pop();
+  updateUndo();
+  state.records = step.records;
+  render();
+  persist();
 }
 
 function downloadCSV() {
@@ -423,7 +544,7 @@ async function submitEntry(e) {
         ok: 'Save changes',
       });
       if (!ok) { modal('entryModal').show(); return; } // back to the form, as it was
-      apply(replaceEntry(state.records, editing.rows, newRows), f, newRows);
+      apply(replaceEntry(state.records, editing.rows, newRows), f, newRows, editing.rows);
     });
     return;
   }
@@ -431,7 +552,8 @@ async function submitEntry(e) {
   apply([...state.records, ...newRows], f, newRows);
 }
 
-function apply(records, f, newRows) {
+function apply(records, f, newRows, oldRows = []) {
+  remember(oldRows, newRows);
   state.records = records;
   state.editing = null;
   if (f.type !== 'transfer') localStorage.setItem('amui.account', entryAccount(f, accounts(records)));
@@ -442,14 +564,14 @@ function apply(records, f, newRows) {
 
 async function deleteEntry(row) {
   const rows = entryRows(row, state.records);
-  const amount = (r) => money.format(typeof r.out === 'number' ? r.out : typeof r.in === 'number' ? r.in : 0);
   const transfer = rows.length === 2;
   const out = rows.find((r) => typeof r.out === 'number') ?? rows[0];
   const body = transfer
-    ? h('div', {}, 'This deletes both sides of the transfer: ', h('strong', {}, `${out.account} → ${rows.find((r) => r !== out).account}`), `, ${amount(out)} on ${fmtDate(out.date)}.`)
-    : h('div', {}, h('strong', {}, row.description || '(no description)'), ` · ${row.account} · ${fmtDate(row.date)} · ${amount(row)}`);
+    ? h('div', {}, 'This deletes both sides of the transfer: ', h('strong', {}, `${out.account} → ${rows.find((r) => r !== out).account}`), `, ${rowAmount(out)} on ${fmtDate(out.date)}.`)
+    : h('div', {}, h('strong', {}, row.description || '(no description)'), ` · ${row.account} · ${fmtDate(row.date)} · ${rowAmount(row)}`);
   const ok = await confirmModal({ title: transfer ? 'Delete this transfer?' : 'Delete this entry?', body, ok: transfer ? 'Delete both sides' : 'Delete', danger: true });
   if (!ok) return;
+  remember(rows, []);
   state.records = removeEntry(state.records, row);
   render();
   persist();
@@ -492,10 +614,16 @@ function init() {
     e.target.value = '';
     load(text, { kind: 'memory', name });
   }));
-  $('openFolderBtn').addEventListener('click', guard(async () => {
+  const openFolder = guard(async () => {
     if (fs.hasFS) { const dir = await fs.pickFolder(); if (showStart()) await showFolder(dir); }
     else $('folderInput').click();
-  }));
+  });
+  $('openFolderBtn').addEventListener('click', openFolder);
+  $('backupsOnBtn').addEventListener('click', openFolder);
+  $('backupsBtn').addEventListener('click', openBackups);
+  $('undoBtn').addEventListener('click', undoLast);
+  $('saveRetryBtn').addEventListener('click', () => { $('saveAlert').hidden = true; persist(); });
+  $('saveAlertClose').addEventListener('click', () => { $('saveAlert').hidden = true; });
   $('folderInput').addEventListener('change', guard((e) => { if (showStart()) showFallbackFolder(e.target.files); }));
   $('newFileForm').addEventListener('submit', guard(async (e) => {
     e.preventDefault();
@@ -525,6 +653,13 @@ function init() {
   $('filters').addEventListener('reset', () => setTimeout(applyFilters));
 
   document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+      // Inside a text field, Ctrl+Z stays the browser's own text undo.
+      if ($('ledger').hidden || modalOpen() || e.target.closest('input, select, textarea, [contenteditable]')) return;
+      e.preventDefault();
+      undoLast();
+      return;
+    }
     if (e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || $('ledger').hidden || modalOpen()) return;
     if (e.target.closest('input, select, textarea, [contenteditable]')) return;
     e.preventDefault();

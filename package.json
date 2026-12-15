@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "precache": "node scripts/precache.mjs"
+    "precache": "node scripts/precache.mjs",
+    "e2e": "node --test --test-concurrency=1 test/e2e/*.e2e.mjs"
   }
 }

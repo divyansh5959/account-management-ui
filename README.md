@@ -41,6 +41,33 @@ CSS**: the look comes from the two libraries' defaults. There is no build step.
 - **Editing** an entry, its date included, asks you to confirm and shows what changes (before → after).
   Nothing is written until you confirm. **Deleting** an entry also asks first.
 
+### Undo
+
+**Undo** (or **Ctrl+Z**) reverts the last add, edit, delete or transfer you made since opening the file. A transfer is
+undone as one change, both rows together. It first shows what will be reverted and asks you to confirm, and then
+saves the same way any change is saved (with a backup in folder mode). The last 20 changes can be undone, one at a
+time. The list is kept in memory only: it is cleared when you open another file, restore a backup or reload the page.
+Inside a text box, Ctrl+Z is the browser's own text undo.
+
+## Backups
+
+Backups are on when you open your CSV through **Open folder** (the browser asks for permission to edit the folder):
+
+- **Before every save**, the app copies the CSV as it is on disk at that moment into a `backups` folder next to it,
+  named `<csv name>-YYYY-MM-DD-HHmmss.csv` (your local time), for example `money-2026-12-15-093012.csv`.
+  The `backups` folder is created the first time. Only after the copy is written does the save go ahead.
+- **If the backup can't be written** (for example, the disk is full), nothing is saved: a red alert says why,
+  your change stays on screen, and you can press **Try again** or **Download updated CSV**.
+- **The newest 20 backups of each CSV are kept**; older ones are deleted. Only files whose names match that exact
+  pattern for that CSV are ever deleted. Anything else you put in `backups` is left alone.
+- **Backups** lists them with the time and size. **Restore** asks you to confirm, backs up the file as it is now,
+  then replaces it with the backup and reloads the table.
+- Next time, one **Reconnect** button on the start screen asks for the folder permission again and reopens the file.
+
+Backups are real files in your folder. Nothing is stored in the browser. With **Open CSV** (a single file) the
+browser can't write next to the file, so a banner says **Backups are off — use Open folder to turn them on**, with
+a button that opens the folder picker.
+
 ## Privacy
 
 - The app is static HTML, CSS and JavaScript served by GitHub Pages. There is no server and no database.
@@ -60,7 +87,7 @@ CSS**: the look comes from the two libraries' defaults. There is no build step.
 
 | Browser | How it works |
 |---|---|
-| Edge, Chrome (Windows, macOS) | **Live file.** Open a CSV or a folder, and every change is saved to the file. Next time, a **Reopen** button opens the same file again. |
+| Edge, Chrome (Windows, macOS) | **Live file.** Open a CSV or a folder, and every change is saved to the file. Next time, one button (**Reopen** for a file, **Reconnect** for a folder) opens the same file again. |
 | Firefox, Safari | **Copy mode.** A small banner explains it: open the CSV, make your changes, then press **Download updated CSV** and replace your old file. The page warns you before you leave if you have changes you haven't downloaded. |
 
 If the file changes on disk while it is open here (for example, you edited it in Excel), the next save asks
@@ -75,7 +102,7 @@ Chrome or Edge address bar or browser menu. The installed app opens in its own w
 handle, and works offline in the same way.
 
 When a new version is published, the app downloads it in the background and shows
-**Update available: v1.1.0 → v1.1.1** with a **Reload** button. It never reloads by itself, so it never
+**Update available: v1.1.1 → v1.2.0** with a **Reload** button. It never reloads by itself, so it never
 interrupts an edit in progress.
 
 ## CSV format
@@ -128,8 +155,8 @@ header row, and it won't overwrite a file that already exists. **New CSV** creat
 
 ## Releasing a new version
 
-1. Change `APP_VERSION` in [`js/version.js`](js/version.js), for example from `1.1.0` to `1.1.1`.
-   This is the only place the version is set; the service worker's cache name (`amui-v1.1.1`) comes from it.
+1. Change `APP_VERSION` in [`js/version.js`](js/version.js), for example from `1.2.0` to `1.2.1`.
+   This is the only place the version is set; the service worker's cache name (`amui-v1.2.0`) comes from it.
 2. If you added, removed or renamed app files, run `npm run precache` to refresh `precache.js`.
    (`npm test` fails if the list is out of date.)
 3. Commit and push to `main`. GitHub Pages publishes the change, and any open copies of the app show
@@ -160,16 +187,29 @@ Node's built-in test runner covers:
 - **Accounts:** the `account` column, the Personal default for v1.0.0 files, and the 10-account limit.
 - **The Add/Edit form's rules** (required fields, amounts) and **transfers:** creating, editing and deleting both rows together, and a transfer with one side missing.
 - **The service worker's precache list.**
+- **Backups:** file names, which old backups rotation deletes (and that it never touches other files).
+- **Undo:** push, pop, the 20-step limit, clear, and undoing a transfer as both rows.
+- **No custom CSS:** no style blocks, style attributes or own stylesheets.
 
 There are no dependencies to install. GitHub Actions runs the same tests on every push.
+
+`npm run e2e` drives the app in headless Chromium (backups before saves, rotation, restore, a failed backup, undo,
+the single-file banner, Reconnect, offline use and the update prompt). The file and folder pickers are simulated.
+It needs `playwright-core` and a Chromium, which this repo doesn't install:
+
+```sh
+PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core CHROME=/path/to/chrome npm run e2e
+```
 
 ## Files
 
 - `index.html`: the page, in stock Tabler markup.
-- `js/app.js`: the interface (tabs, totals, filters, the grid, the Add/Edit form, saving).
+- `js/app.js`: the interface (tabs, totals, filters, the grid, the Add/Edit form, saving, backups, undo).
 - `js/csv.js`: CSV reading, column mapping and writing.
 - `js/ledger.js`: totals, filters, accounts, form validation and transfers.
-- `js/storage.js`: file access, the saved file handle, and the download fallback.
+- `js/storage.js`: file access, the saved file handle, backups, and the download fallback.
+- `js/backups.js`: backup names and which backups to keep.
+- `js/undo.js`: the undo list.
 - `js/pwa.js`, `sw.js`, `precache.js`, `manifest.webmanifest`, `icons/`: offline support, installing and updates.
 - `js/version.js`: the app version.
 - `vendor/`: pinned copies of the libraries, with their licences.
